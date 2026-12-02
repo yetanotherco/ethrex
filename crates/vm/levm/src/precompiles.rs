@@ -13,7 +13,7 @@ use crate::gas_cost::{MODEXP_STATIC_COST, P256_VERIFY_COST};
 use crate::vm::VMType;
 use crate::{
     constants::VERSIONED_HASH_VERSION_KZG,
-    errors::{ExceptionalHalt, InternalError, PrecompileError, VMError},
+    errors::{InternalError, PrecompileError, VMError},
     gas_cost::{
         self, BLAKE2F_ROUND_COST, BLS12_381_G1_K_DISCOUNT, BLS12_381_G1ADD_COST,
         BLS12_381_G2_K_DISCOUNT, BLS12_381_G2ADD_COST, BLS12_381_MAP_FP_TO_G1_COST,
@@ -706,10 +706,16 @@ pub fn modexp(
 /// This function returns the slice between the lower and upper limit of the calldata (as a vector),
 /// padding with zeros at the end if necessary.
 ///
-/// Uses Cow so that the best case of no resizing doesn't require an allocation. Fails with
-/// out-of-gas when the host cannot provide `size_to_expand` bytes: the gas charged for them
-/// bounds the size under any real gas limit, but a simulation run without one can pay for an
-/// operand no machine can allocate, and that must fail the call rather than abort the process.
+/// Uses Cow so that the best case of no resizing doesn't require an allocation.
+///
+/// The allocation is infallible on purpose: when it cannot be satisfied the process aborts.
+/// MODEXP's callers either pass at most 32 bytes (the exponent head that prices the call) or
+/// have already charged the gas for `size_to_expand`, which bounds it under any block gas
+/// limit, so an honest execution never gets here without the memory. Turning a
+/// failed allocation into a call failure instead would make the result depend on how much
+/// memory the executing machine has left: a zkVM guest runs on a small fixed heap that the
+/// block's own earlier transactions can fill, and there a call that every other client
+/// computes would fail and the block would go on down a branch no other client takes.
 #[expect(clippy::indexing_slicing, reason = "bounds checked")]
 fn get_slice_or_default<'c>(
     calldata: &'c Bytes,
@@ -724,13 +730,9 @@ fn get_slice_or_default<'c>(
         if data.len() == size_to_expand {
             return Ok(data.into());
         }
-        let mut extended = Vec::new();
-        extended
-            .try_reserve_exact(size_to_expand)
-            .map_err(|_| ExceptionalHalt::OutOfGas)?;
+        let mut extended = vec![0u8; size_to_expand];
         let copy_size = size_to_expand.min(data.len());
-        extended.extend_from_slice(&data[..copy_size]);
-        extended.resize(size_to_expand, 0);
+        extended[..copy_size].copy_from_slice(&data[..copy_size]);
         return Ok(extended.into());
     }
     Ok(Vec::new().into())
@@ -1636,25 +1638,6 @@ mod tests {
         // words(32) = 4, multiplication complexity 16, iteration count 255: 16 * 255 / 3.
         assert_eq!(100_000 - gas_remaining, 1360);
         assert_eq!(output.as_ref(), [0u8; 32]);
-    }
-
-    /// A simulation run without a gas cap can pay for an operand no host can allocate: with
-    /// the largest 64-bit gas limit, a 2^61-byte exponent (one-byte base and modulus) costs
-    /// about 6.1e18, so the charge succeeds and the padding step is reached. Reserving 2^61
-    /// bytes fails on every 64-bit machine (it exceeds the address space), and the call must
-    /// fail with out-of-gas there instead of aborting the process.
-    #[test]
-    fn modexp_unsatisfiable_operand_allocation_halts_with_out_of_gas() {
-        let calldata = modexp_calldata(1, 1 << 61, 1, &[1, 1, 1]);
-        let mut gas_remaining = u64::MAX;
-        let result = modexp(&calldata, &mut gas_remaining, Fork::Prague, &NativeCrypto);
-        assert!(
-            matches!(
-                result,
-                Err(VMError::ExceptionalHalt(ExceptionalHalt::OutOfGas))
-            ),
-            "an operand the host cannot allocate must halt with out-of-gas, got {result:?}"
-        );
     }
 
     /// I3 gate test: EXECUTE precompile is L1-only and only active since LStar.
