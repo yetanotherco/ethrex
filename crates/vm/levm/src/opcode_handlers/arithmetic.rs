@@ -264,8 +264,12 @@ impl OpcodeHandler for OpDivHandler {
     fn eval(vm: &mut VM<'_>) -> Result<OpcodeResult, VMError> {
         vm.current_call_frame.increase_consumed_gas(gas_cost::DIV)?;
 
+        let crypto = vm.crypto;
         let (lhs, rhs) = vm.current_call_frame.stack.pop1_and_top_mut()?;
-        *rhs = div_with_u64_fast_path(lhs, *rhs);
+        *rhs = match crypto.div256_le(&lhs.0, &rhs.0) {
+            Some(quotient) => U256(quotient),
+            None => div_with_u64_fast_path(lhs, *rhs),
+        };
 
         Ok(OpcodeResult::Continue)
     }
@@ -279,6 +283,7 @@ impl OpcodeHandler for OpSDivHandler {
         vm.current_call_frame
             .increase_consumed_gas(gas_cost::SDIV)?;
 
+        let crypto = vm.crypto;
         let (top, slot) = vm.current_call_frame.stack.pop1_and_top_mut()?;
         let mut lhs = top;
         let mut rhs = *slot;
@@ -293,7 +298,11 @@ impl OpcodeHandler for OpSDivHandler {
             sign = !sign;
         }
 
-        *slot = match lhs.checked_div(rhs) {
+        let quotient = match crypto.div256_le(&lhs.0, &rhs.0) {
+            Some(quotient) => Some(U256(quotient)),
+            None => lhs.checked_div(rhs),
+        };
+        *slot = match quotient {
             Some(mut res) => {
                 if sign {
                     res = U256::zero().overflowing_sub(res).0;
@@ -347,8 +356,12 @@ impl OpcodeHandler for OpModHandler {
     fn eval(vm: &mut VM<'_>) -> Result<OpcodeResult, VMError> {
         vm.current_call_frame.increase_consumed_gas(gas_cost::MOD)?;
 
+        let crypto = vm.crypto;
         let (lhs, rhs) = vm.current_call_frame.stack.pop1_and_top_mut()?;
-        *rhs = rem_with_u64_fast_path(lhs, *rhs);
+        *rhs = match crypto.rem256_le(&lhs.0, &rhs.0) {
+            Some(remainder) => U256(remainder),
+            None => rem_with_u64_fast_path(lhs, *rhs),
+        };
 
         Ok(OpcodeResult::Continue)
     }
@@ -362,6 +375,7 @@ impl OpcodeHandler for OpSModHandler {
         vm.current_call_frame
             .increase_consumed_gas(gas_cost::SMOD)?;
 
+        let crypto = vm.crypto;
         let (top, slot) = vm.current_call_frame.stack.pop1_and_top_mut()?;
         let mut lhs = top;
         let mut rhs = *slot;
@@ -374,7 +388,11 @@ impl OpcodeHandler for OpSModHandler {
             (rhs, _) = (!rhs).overflowing_add(U256::one());
         }
 
-        *slot = match lhs.checked_rem(rhs) {
+        let remainder = match crypto.rem256_le(&lhs.0, &rhs.0) {
+            Some(remainder) => Some(U256(remainder)),
+            None => lhs.checked_rem(rhs),
+        };
+        *slot = match remainder {
             Some(mut res) => {
                 if sign {
                     (res, _) = (!res).overflowing_add(U256::one());
@@ -399,6 +417,8 @@ impl OpcodeHandler for OpAddModHandler {
         let [lhs, rhs, r#mod] = *vm.current_call_frame.stack.pop()?;
         if r#mod.is_zero() || r#mod == U256::one() {
             vm.current_call_frame.stack.push_zero()?;
+        } else if let Some(res) = vm.crypto.addmod256_le(&lhs.0, &rhs.0, &r#mod.0) {
+            vm.current_call_frame.stack.push(U256(res))?;
         } else {
             #[expect(
                 clippy::arithmetic_side_effects,
@@ -425,6 +445,11 @@ impl OpcodeHandler for OpMulModHandler {
         let [multiplicand, multiplier, modulus] = *vm.current_call_frame.stack.pop()?;
         if modulus.is_zero() || multiplicand.is_zero() || multiplier.is_zero() {
             vm.current_call_frame.stack.push_zero()?;
+        } else if let Some(res) = vm
+            .crypto
+            .mulmod256_le(&multiplicand.0, &multiplier.0, &modulus.0)
+        {
+            vm.current_call_frame.stack.push(U256(res))?;
         } else {
             let a_bytes = multiplicand.to_big_endian();
             let b_bytes = multiplier.to_big_endian();

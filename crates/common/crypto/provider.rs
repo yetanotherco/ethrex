@@ -390,7 +390,8 @@ pub trait Crypto: Send + Sync + core::fmt::Debug {
     }
 
     /// 256-bit modular multiplication.
-    /// Used by the MULMOD opcode. Default impl uses standard bigint arithmetic.
+    /// Used by the MULMOD opcode when [`Crypto::mulmod256_le`] leaves it to the
+    /// interpreter. Default impl uses standard bigint arithmetic.
     /// ZisK overrides with a native circuit instruction.
     fn mulmod256(&self, a: &[u8; 32], b: &[u8; 32], m: &[u8; 32]) -> [u8; 32] {
         let a = ethereum_types::U256::from_big_endian(a);
@@ -412,6 +413,42 @@ pub trait Crypto: Send + Sync + core::fmt::Debug {
         };
 
         result.to_big_endian()
+    }
+
+    // ── 256-bit opcode hooks (little-endian limbs) ─────────────────────
+    //
+    // The ADDMOD, MULMOD, DIV, SDIV, MOD and SMOD handlers offer their operands
+    // here as four little-endian u64 limbs, the EVM stack's own layout, so a
+    // provider pays no byte conversion. `None` (every default) leaves the
+    // opcode to the interpreter's own code, so a provider that overrides none
+    // of these computes exactly what it did before. A provider that answers
+    // must answer the opcode's EVM result for every input, including a zero
+    // modulus or divisor (zero), even though the handlers return early for
+    // those. The signed opcodes take their signs off in the handler and call
+    // `div256_le` / `rem256_le` on the magnitudes.
+
+    /// `(a + b) mod m` for the ADDMOD opcode, or `None` to let the
+    /// interpreter compute it.
+    fn addmod256_le(&self, _a: &[u64; 4], _b: &[u64; 4], _m: &[u64; 4]) -> Option<[u64; 4]> {
+        None
+    }
+
+    /// `(a · b) mod m` for the MULMOD opcode, or `None` to let the
+    /// interpreter compute it (through [`Crypto::mulmod256`]).
+    fn mulmod256_le(&self, _a: &[u64; 4], _b: &[u64; 4], _m: &[u64; 4]) -> Option<[u64; 4]> {
+        None
+    }
+
+    /// `a / b` (zero when `b` is zero) for DIV and SDIV, or `None` to let the
+    /// interpreter compute it.
+    fn div256_le(&self, _a: &[u64; 4], _b: &[u64; 4]) -> Option<[u64; 4]> {
+        None
+    }
+
+    /// `a mod b` (zero when `b` is zero) for MOD and SMOD, or `None` to let
+    /// the interpreter compute it.
+    fn rem256_le(&self, _a: &[u64; 4], _b: &[u64; 4]) -> Option<[u64; 4]> {
+        None
     }
 
     // ── Blake2 ─────────────────────────────────────────────────────────
