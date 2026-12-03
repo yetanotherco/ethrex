@@ -423,9 +423,8 @@ pub trait Crypto: Send + Sync + core::fmt::Debug {
     // opcode to the interpreter's own code, so a provider that overrides none
     // of these computes exactly what it did before. A provider that answers
     // must answer the opcode's EVM result for every input, including a zero
-    // modulus or divisor (zero), even though the handlers return early for
-    // those. The signed opcodes take their signs off in the handler and call
-    // `div256_le` / `rem256_le` on the magnitudes.
+    // modulus or divisor (zero), even though ADDMOD and MULMOD return zero for
+    // a zero modulus before asking.
 
     /// `(a + b) mod m` for the ADDMOD opcode, or `None` to let the
     /// interpreter compute it.
@@ -439,15 +438,28 @@ pub trait Crypto: Send + Sync + core::fmt::Debug {
         None
     }
 
-    /// `a / b` (zero when `b` is zero) for DIV and SDIV, or `None` to let the
+    /// `a / b` (zero when `b` is zero) for DIV, or `None` to let the
     /// interpreter compute it.
     fn div256_le(&self, _a: &[u64; 4], _b: &[u64; 4]) -> Option<[u64; 4]> {
         None
     }
 
-    /// `a mod b` (zero when `b` is zero) for MOD and SMOD, or `None` to let
-    /// the interpreter compute it.
+    /// `a mod b` (zero when `b` is zero) for MOD, or `None` to let the
+    /// interpreter compute it.
     fn rem256_le(&self, _a: &[u64; 4], _b: &[u64; 4]) -> Option<[u64; 4]> {
+        None
+    }
+
+    /// SDIV: `a / b` on two's-complement operands, the quotient rounded
+    /// toward zero (zero when `b` is zero; `-2^255 / -1 = -2^255`), or `None`
+    /// to let the interpreter compute it.
+    fn sdiv256_le(&self, _a: &[u64; 4], _b: &[u64; 4]) -> Option<[u64; 4]> {
+        None
+    }
+
+    /// SMOD: the remainder of SDIV, with the sign of `a` (zero when `b` is
+    /// zero), or `None` to let the interpreter compute it.
+    fn smod256_le(&self, _a: &[u64; 4], _b: &[u64; 4]) -> Option<[u64; 4]> {
         None
     }
 

@@ -285,6 +285,10 @@ impl OpcodeHandler for OpSDivHandler {
 
         let crypto = vm.crypto;
         let (top, slot) = vm.current_call_frame.stack.pop1_and_top_mut()?;
+        if let Some(quotient) = crypto.sdiv256_le(&top.0, &slot.0) {
+            *slot = U256(quotient);
+            return Ok(OpcodeResult::Continue);
+        }
         let mut lhs = top;
         let mut rhs = *slot;
 
@@ -298,11 +302,7 @@ impl OpcodeHandler for OpSDivHandler {
             sign = !sign;
         }
 
-        let quotient = match crypto.div256_le(&lhs.0, &rhs.0) {
-            Some(quotient) => Some(U256(quotient)),
-            None => lhs.checked_div(rhs),
-        };
-        *slot = match quotient {
+        *slot = match lhs.checked_div(rhs) {
             Some(mut res) => {
                 if sign {
                     res = U256::zero().overflowing_sub(res).0;
@@ -377,6 +377,10 @@ impl OpcodeHandler for OpSModHandler {
 
         let crypto = vm.crypto;
         let (top, slot) = vm.current_call_frame.stack.pop1_and_top_mut()?;
+        if let Some(remainder) = crypto.smod256_le(&top.0, &slot.0) {
+            *slot = U256(remainder);
+            return Ok(OpcodeResult::Continue);
+        }
         let mut lhs = top;
         let mut rhs = *slot;
 
@@ -388,11 +392,7 @@ impl OpcodeHandler for OpSModHandler {
             (rhs, _) = (!rhs).overflowing_add(U256::one());
         }
 
-        let remainder = match crypto.rem256_le(&lhs.0, &rhs.0) {
-            Some(remainder) => Some(U256(remainder)),
-            None => lhs.checked_rem(rhs),
-        };
-        *slot = match remainder {
+        *slot = match lhs.checked_rem(rhs) {
             Some(mut res) => {
                 if sign {
                     (res, _) = (!res).overflowing_add(U256::one());
