@@ -575,17 +575,43 @@ fn as_bytes_mut(words: &mut [u64]) -> &mut [u8] {
 
 /// The spec's walk: 0x5B is a destination, PUSH1..PUSH32 skip their immediates, and every other
 /// byte (DUPN, SWAPN and EXCHANGE included, and bytes that are no opcode) is one byte.
+/// Eight opcodes a loop step while they cannot reach the end, without bounds checks.
 fn analyze(code: &[u8], jump_dests: &mut [u64]) {
+    let len = code.len();
+    if jump_dests.len() < len.div_ceil(64) {
+        return;
+    }
     let mut pc = 0;
-    while let Some(&op) = code.get(pc) {
-        if op == 0x5b {
-            if let Some(word) = jump_dests.get_mut(pc / 64) {
-                *word |= 1 << (pc % 64);
+    // One opcode: PUSH1..PUSH32 are the bytes 0x60..=0x7F, the only ones at or above 0x60 as
+    // an `i8`, so one signed compare finds them.
+    macro_rules! step {
+        () => {{
+            // SAFETY: every step runs at `pc < len` (the loops below), and `jump_dests` holds
+            // `len.div_ceil(64)` words, so `pc / 64` is in it.
+            let op = unsafe { *code.get_unchecked(pc) };
+            if (op as i8) >= 0x60 {
+                pc += usize::from(op - 0x5e);
+            } else {
+                if op == 0x5b {
+                    unsafe { *jump_dests.get_unchecked_mut(pc / 64) |= 1 << (pc % 64) };
+                }
+                pc += 1;
             }
-        } else if (0x60..=0x7f).contains(&op) {
-            pc += usize::from(op - 0x5f);
-        }
-        pc += 1;
+        }};
+    }
+    // A step advances at most 33 bytes, so eight steps from `pc + 7 * 33 < len` all read code.
+    while pc + 7 * 33 < len {
+        step!();
+        step!();
+        step!();
+        step!();
+        step!();
+        step!();
+        step!();
+        step!();
+    }
+    while pc < len {
+        step!();
     }
 }
 
@@ -665,6 +691,37 @@ mod tests {
                 "{code:02x?}"
             );
             assert_eq!(spec_jump_dests(code), expected, "{code:02x?}");
+        }
+    }
+
+    #[test]
+    fn the_bitmap_matches_the_spec_walk_on_code_with_long_runs_between_marks() {
+        let mut state = 0x5eed_u64;
+        let mut next = || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        // Opcodes the walk does not act on (every byte but 0x5b and 0x60..=0x7f), with a
+        // JUMPDEST or a PUSH only now and then, so the unrolled loop runs long stretches and
+        // the marks fall at every offset, near the end of the code too.
+        let plain = |byte: u8| if byte == 0x5b || (0x60..=0x7f).contains(&byte) { 0x01 } else { byte };
+        for length in 0..400usize {
+            let code: Vec<u8> = (0..length)
+                .map(|_| match next() % 23 {
+                    0 => 0x5b,
+                    1 => 0x60 + (next() % 32) as u8,
+                    _ => plain(next() as u8),
+                })
+                .collect();
+            let prepared = Code::new(&code);
+            assert_eq!(
+                dests(&prepared, length as u64 + 100),
+                spec_jump_dests(&code),
+                "{code:02x?}"
+            );
         }
     }
 
