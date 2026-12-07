@@ -25,6 +25,9 @@ extern-arith = []
 # The threaded interpreter's hand-offs as guaranteed tail calls (`become`), as on ZisK, for a
 # zkVM target whose toolchain lowers them; needs a nightly compiler.
 tail-calls = []
+# The JUMPDEST bitmap from a `guest_lambda_jump_dest` symbol the guest binary defines (LambdaVM's
+# proven analysis call), off ZisK; the software walk when it answers false.
+lambda-jumpdest = []
 # ZisK profile tags per component and per precompile (crypto's `profile`).
 profiling = ["crypto/profiling"]
 

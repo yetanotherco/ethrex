@@ -1,6 +1,7 @@
 //! Code prepared for execution: one copy into an 8-aligned, zero-padded buffer (a DMA `memcpy`
 //! on ZisK), and its JUMPDEST bitmap (`vm/runtime.py:get_valid_jump_destinations`), built by
-//! ZisK's `jump_dest` syscall with a software walk as the host arm and as the fallback.
+//! ZisK's `jump_dest` syscall (LambdaVM's JUMPDEST call with `lambda-jumpdest`) with a software
+//! walk as the host arm and as the fallback.
 //!
 //! The padding is what lets the interpreter read the code without bounds checks: PUSH1..PUSH32
 //! immediates past the end read zeros, as `buffer_read` pads them, and the byte at any `pc` from
@@ -636,7 +637,28 @@ fn analyze_with_syscall(words: &[u64], len: usize, jump_dests: &mut [u64]) -> bo
     unsafe { guest_zisk_jump_dest(jump_dests.as_mut_ptr(), code.as_ptr(), len) }
 }
 
-#[cfg(not(all(target_os = "zkvm", target_vendor = "zisk")))]
+/// The bitmap from the guest binary's `guest_lambda_jump_dest` (LambdaVM's JUMPDEST call, which
+/// walks the code as [`analyze`] does), with the `lambda-jumpdest` feature off ZisK. False when it
+/// was not called: for empty code, or when the binary's wrapper refused the buffers (an operand
+/// the call cannot take, a code past its length cap, the run's calls at their budget).
+#[cfg(all(feature = "lambda-jumpdest", not(all(target_os = "zkvm", target_vendor = "zisk"))))]
+fn analyze_with_syscall(words: &[u64], len: usize, jump_dests: &mut [u64]) -> bool {
+    unsafe extern "C" {
+        /// The guest binary's JUMPDEST call after its checks; false when it made none.
+        fn guest_lambda_jump_dest(bitmap: *mut u64, bytecode: *const u8, size: usize) -> bool;
+    }
+    let Some(code) = as_bytes(words).get(FRONT..) else {
+        return false;
+    };
+    if len == 0 || jump_dests.len() != len.div_ceil(64) || code.len() < len.next_multiple_of(8) {
+        return false;
+    }
+    // SAFETY: `jump_dests` holds `len.div_ceil(64)` words and `code` covers `len` rounded up
+    // to whole words, the sizes the call reads and writes.
+    unsafe { guest_lambda_jump_dest(jump_dests.as_mut_ptr(), code.as_ptr(), len) }
+}
+
+#[cfg(not(any(all(target_os = "zkvm", target_vendor = "zisk"), feature = "lambda-jumpdest")))]
 fn analyze_with_syscall(_words: &[u64], _len: usize, _jump_dests: &mut [u64]) -> bool {
     false
 }
