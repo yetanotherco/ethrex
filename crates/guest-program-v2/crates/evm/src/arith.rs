@@ -39,6 +39,35 @@ pub use host_arm::{add_sub_in_place, add_sub_into};
 pub use zisk_arm::{add_sub_in_place, add_sub_into};
 
 const ZERO: Word = [0; 4];
+
+/// Feature `extern-arith`: ADDMOD, MULMOD, DIV, MOD, SDIV and SMOD of the portable arm first
+/// ask the guest binary, which defines these symbols (for a zkVM whose 256-bit arithmetic
+/// calls are not ZisK's). Each takes the opcode's operands as little-endian limbs and returns
+/// its result with the opcode's semantics (zero for a zero modulus or divisor, SDIV's
+/// -2^255 / -1 wrapping), or `None` to leave the operation to the limbs.
+#[cfg(feature = "extern-arith")]
+mod hooks {
+    use super::Word;
+
+    unsafe extern "Rust" {
+        pub safe fn evm_arith_add_mod(a: &Word, b: &Word, modulus: &Word) -> Option<Word>;
+        pub safe fn evm_arith_mul_mod(a: &Word, b: &Word, modulus: &Word) -> Option<Word>;
+        pub safe fn evm_arith_div(a: &Word, b: &Word) -> Option<Word>;
+        pub safe fn evm_arith_rem(a: &Word, b: &Word) -> Option<Word>;
+        pub safe fn evm_arith_signed_div(a: &Word, b: &Word) -> Option<Word>;
+        pub safe fn evm_arith_signed_rem(a: &Word, b: &Word) -> Option<Word>;
+    }
+}
+
+/// The hook's result when feature `extern-arith` is on and the hook takes the operation.
+macro_rules! hooked {
+    ($hook:ident($($operand:expr),+)) => {{
+        #[cfg(feature = "extern-arith")]
+        if let Some(result) = super::hooks::$hook($($operand),+) {
+            return result;
+        }
+    }};
+}
 #[cfg(any(test, all(target_os = "zkvm", target_vendor = "zisk")))]
 const ONE: Word = [1, 0, 0, 0];
 
@@ -105,10 +134,12 @@ mod host_arm {
     }
 
     pub fn add_mod(a: &Word, b: &Word, modulus: &Word) -> Word {
+        hooked!(evm_arith_add_mod(a, b, modulus));
         U256(*a).add_mod(U256(*b), U256(*modulus)).0
     }
 
     pub fn mul_mod(a: &Word, b: &Word, modulus: &Word) -> Word {
+        hooked!(evm_arith_mul_mod(a, b, modulus));
         U256(*a).mul_mod(U256(*b), U256(*modulus)).0
     }
 
@@ -185,7 +216,37 @@ mod host_arm {
     /// As [`mul_into`].
     pub unsafe fn rem_into(a: *const Word, b: *const Word, out: *mut Word) {
         // SAFETY: guaranteed by the caller; both are read before `out` is written.
-        unsafe { *out = div_rem(&*a, &*b).1 };
+        unsafe { *out = rem(&*a, &*b) };
+    }
+
+    fn rem(a: &Word, b: &Word) -> Word {
+        hooked!(evm_arith_rem(a, b));
+        div_rem(a, b).1
+    }
+
+    fn div(a: &Word, b: &Word) -> Word {
+        hooked!(evm_arith_div(a, b));
+        div_rem(a, b).0
+    }
+
+    fn signed_rem(dividend: &Word, divisor: &Word) -> Word {
+        hooked!(evm_arith_signed_rem(dividend, divisor));
+        let remainder = div_rem(&magnitude(dividend), &magnitude(divisor)).1;
+        if is_negative(dividend) {
+            U256(remainder).wrapping_neg().0
+        } else {
+            remainder
+        }
+    }
+
+    fn signed_div(dividend: &Word, divisor: &Word) -> Word {
+        hooked!(evm_arith_signed_div(dividend, divisor));
+        let quotient = div_rem(&magnitude(dividend), &magnitude(divisor)).0;
+        if is_negative(dividend) != is_negative(divisor) {
+            U256(quotient).wrapping_neg().0
+        } else {
+            quotient
+        }
     }
 
     /// SMOD in place: `*divisor_out` = the remainder of the magnitudes with the dividend's
@@ -198,14 +259,8 @@ mod host_arm {
     pub unsafe fn signed_rem_in_place(dividend: *mut Word, divisor_out: *mut Word) {
         // SAFETY: guaranteed by the caller.
         let (dividend, divisor) = unsafe { (*dividend, *divisor_out) };
-        let remainder = div_rem(&magnitude(&dividend), &magnitude(&divisor)).1;
-        let result = if is_negative(&dividend) {
-            U256(remainder).wrapping_neg()
-        } else {
-            U256(remainder)
-        };
         // SAFETY: guaranteed by the caller.
-        unsafe { *divisor_out = result.0 };
+        unsafe { *divisor_out = signed_rem(&dividend, &divisor) };
     }
 
     /// `*out = a / b`, 0 for a zero `b`; `out` may be either operand.
@@ -215,7 +270,7 @@ mod host_arm {
     /// As [`mul_into`].
     pub unsafe fn div_into(a: *const Word, b: *const Word, out: *mut Word) {
         // SAFETY: guaranteed by the caller; both are read before `out` is written.
-        unsafe { *out = div_rem(&*a, &*b).0 };
+        unsafe { *out = div(&*a, &*b) };
     }
 
     /// SDIV in place: `*divisor_out` = the quotient of the magnitudes, negated when the signs
@@ -228,14 +283,8 @@ mod host_arm {
     pub unsafe fn signed_div_in_place(dividend: *mut Word, divisor_out: *mut Word) {
         // SAFETY: guaranteed by the caller.
         let (dividend, divisor) = unsafe { (*dividend, *divisor_out) };
-        let quotient = div_rem(&magnitude(&dividend), &magnitude(&divisor)).0;
-        let result = if is_negative(&dividend) != is_negative(&divisor) {
-            U256(quotient).wrapping_neg()
-        } else {
-            U256(quotient)
-        };
         // SAFETY: guaranteed by the caller.
-        unsafe { *divisor_out = result.0 };
+        unsafe { *divisor_out = signed_div(&dividend, &divisor) };
     }
 
     pub fn exp(base: &Word, exponent: &Word) -> Word {

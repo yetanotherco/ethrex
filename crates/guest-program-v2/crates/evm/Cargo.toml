@@ -19,6 +19,9 @@ primitives = { path = "../primitives", features = ["test-support"] }
 # ADD and SUB through ZisK 1.4.0's inline zkvmcalls (bodies on add256), over the result's stack
 # slot, instead of plain limbs.
 add256-inplace = []
+# ADDMOD, MULMOD, DIV, MOD, SDIV and SMOD of the portable arm through `evm_arith_*` symbols the
+# guest binary defines (`arith::hooks`), each free to leave an operation to the limbs.
+extern-arith = []
 # ZisK profile tags per component and per precompile (crypto's `profile`).
 profiling = ["crypto/profiling"]
 
