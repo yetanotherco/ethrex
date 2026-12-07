@@ -59,18 +59,18 @@ struct Op<'c>(
 );
 
 /// What a handler returns on ZisK: the halt, since every other way out is a `become`.
-#[cfg(all(target_os = "zkvm", target_vendor = "zisk"))]
+#[cfg(any(all(target_os = "zkvm", target_vendor = "zisk"), feature = "tail-calls"))]
 type Out<'c> = Halt;
 
 /// What a handler returns on the host: the next handler with the registers it takes, or the
 /// halt.
-#[cfg(not(all(target_os = "zkvm", target_vendor = "zisk")))]
+#[cfg(not(any(all(target_os = "zkvm", target_vendor = "zisk"), feature = "tail-calls")))]
 enum Out<'c> {
     Next(Op<'c>, Registers<'c>),
     Halt(Halt),
 }
 
-#[cfg(not(all(target_os = "zkvm", target_vendor = "zisk")))]
+#[cfg(not(any(all(target_os = "zkvm", target_vendor = "zisk"), feature = "tail-calls")))]
 struct Registers<'c> {
     ip: *const u8,
     top: *mut Word,
@@ -81,14 +81,14 @@ struct Registers<'c> {
 }
 
 /// Hands over to the handler `$next` with the registers.
-#[cfg(all(target_os = "zkvm", target_vendor = "zisk"))]
+#[cfg(any(all(target_os = "zkvm", target_vendor = "zisk"), feature = "tail-calls"))]
 macro_rules! tail {
     ($next:expr, $this:ident, $ip:ident, $top:ident, $gas:ident, $base:ident, $last:ident,
      $table:ident) => {
         become ($next.0)($this, $ip, $top, $gas, $base, $last, $table)
     };
 }
-#[cfg(not(all(target_os = "zkvm", target_vendor = "zisk")))]
+#[cfg(not(any(all(target_os = "zkvm", target_vendor = "zisk"), feature = "tail-calls")))]
 macro_rules! tail {
     ($next:expr, $this:ident, $ip:ident, $top:ident, $gas:ident, $base:ident, $last:ident,
      $table:ident) => {
@@ -107,13 +107,13 @@ macro_rules! tail {
 }
 
 /// Ends the run with `$halt`.
-#[cfg(all(target_os = "zkvm", target_vendor = "zisk"))]
+#[cfg(any(all(target_os = "zkvm", target_vendor = "zisk"), feature = "tail-calls"))]
 macro_rules! halt {
     ($halt:expr) => {
         return $halt
     };
 }
-#[cfg(not(all(target_os = "zkvm", target_vendor = "zisk")))]
+#[cfg(not(any(all(target_os = "zkvm", target_vendor = "zisk"), feature = "tail-calls")))]
 macro_rules! halt {
     ($halt:expr) => {
         return Out::Halt($halt)
@@ -2036,11 +2036,11 @@ impl<'c> Frame<'c> {
         // handlers require.
         unsafe {
             let first = *table.add(usize::from(pair_at(ip)));
-            #[cfg(all(target_os = "zkvm", target_vendor = "zisk"))]
+            #[cfg(any(all(target_os = "zkvm", target_vendor = "zisk"), feature = "tail-calls"))]
             {
                 (first.0)(self, ip, top, gas, base, last, table)
             }
-            #[cfg(not(all(target_os = "zkvm", target_vendor = "zisk")))]
+            #[cfg(not(any(all(target_os = "zkvm", target_vendor = "zisk"), feature = "tail-calls")))]
             {
                 let mut out = (first.0)(self, ip, top, gas, base, last, table);
                 loop {

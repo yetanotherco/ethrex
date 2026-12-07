@@ -22,6 +22,9 @@ add256-inplace = []
 # ADDMOD, MULMOD, DIV, MOD, SDIV and SMOD of the portable arm through `evm_arith_*` symbols the
 # guest binary defines (`arith::hooks`), each free to leave an operation to the limbs.
 extern-arith = []
+# The threaded interpreter's hand-offs as guaranteed tail calls (`become`), as on ZisK, for a
+# zkVM target whose toolchain lowers them; needs a nightly compiler.
+tail-calls = []
 # ZisK profile tags per component and per precompile (crypto's `profile`).
 profiling = ["crypto/profiling"]
 

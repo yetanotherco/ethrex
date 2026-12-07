@@ -5,7 +5,7 @@
 // The threaded interpreter's hand-offs are guaranteed tail calls on ZisK, whose pinned toolchain
 // has the feature.
 #![cfg_attr(
-    all(target_os = "zkvm", target_vendor = "zisk"),
+    any(all(target_os = "zkvm", target_vendor = "zisk"), feature = "tail-calls"),
     feature(explicit_tail_calls),
     allow(incomplete_features)
 )]
