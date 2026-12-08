@@ -57,14 +57,12 @@ fn prepare(code: &[u8], padded: &mut [u64], jump_dests: &mut [u64]) {
 /// [`prepare`] into the [`prepared_words`] words `prepared`, which may hold anything: it writes
 /// every one. The padding is zeroed (the `FRONT` word, and the words from the one that holds the
 /// first byte past the code), the code copied between, and the bitmap written by the analysis
-/// call, which writes every bitmap word ([`analyze_spare`]); where the call does not take the
-/// code, the bitmap is zeroed and analyzed as [`prepare`] does.
+/// call, which writes every bitmap word ([`analyze_spare`]). Otherwise, the bitmap is zeroed
+/// before ZisK's syscall or the software walk sets the bits.
 fn prepare_spare(code: &[u8], prepared: &mut [MaybeUninit<u64>]) {
     let len = code.len();
     let (jump_dests, padded) = prepared.split_at_mut(len.div_ceil(64));
-    if padded.len() != padded_words(len) {
-        return;
-    }
+    assert_eq!(padded.len(), padded_words(len));
     let past = (FRONT + len) / 8;
     padded[0].write(0);
     for word in &mut padded[past..] {
@@ -89,9 +87,11 @@ fn prepare_spare(code: &[u8], prepared: &mut [MaybeUninit<u64>]) {
         }
         // SAFETY: every word zeroed just above.
         let jump_dests = unsafe { &mut *(core::ptr::from_mut(jump_dests) as *mut [u64]) };
-        if !analyze_with_syscall(padded, len, jump_dests) {
-            analyze(code, jump_dests);
+        #[cfg(all(target_os = "zkvm", target_vendor = "zisk"))]
+        if analyze_with_syscall(padded, len, jump_dests) {
+            return;
         }
+        analyze(code, jump_dests);
     }
 }
 
