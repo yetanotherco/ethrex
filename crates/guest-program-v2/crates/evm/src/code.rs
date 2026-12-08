@@ -26,6 +26,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 
 use primitives::chunks::Chunks;
 use primitives::{B256, HashTable};
@@ -50,6 +51,47 @@ fn prepare(code: &[u8], padded: &mut [u64], jump_dests: &mut [u64]) {
     }
     if !analyze_with_syscall(padded, len, jump_dests) {
         analyze(code, jump_dests);
+    }
+}
+
+/// [`prepare`] into the [`prepared_words`] words `prepared`, which may hold anything: it writes
+/// every one. The padding is zeroed (the `FRONT` word, and the words from the one that holds the
+/// first byte past the code), the code copied between, and the bitmap written by the analysis
+/// call, which writes every bitmap word ([`analyze_spare`]); where the call does not take the
+/// code, the bitmap is zeroed and analyzed as [`prepare`] does.
+fn prepare_spare(code: &[u8], prepared: &mut [MaybeUninit<u64>]) {
+    let len = code.len();
+    let (jump_dests, padded) = prepared.split_at_mut(len.div_ceil(64));
+    if padded.len() != padded_words(len) {
+        return;
+    }
+    let past = (FRONT + len) / 8;
+    padded[0].write(0);
+    for word in &mut padded[past..] {
+        word.write(0);
+    }
+    // SAFETY: the code's bytes go to `FRONT..FRONT + len` of the padded words, which
+    // `padded_words(len)` covers, and a slice argument cannot overlap the `&mut` buffer.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            code.as_ptr(),
+            padded.as_mut_ptr().cast::<u8>().add(FRONT),
+            len,
+        );
+    }
+    // SAFETY: every padded word is written now: the first and those from `past` zeroed, and
+    // those between filled by the code (`FRONT` is one whole word, and word `past` holds the
+    // first byte after the code).
+    let padded = unsafe { &mut *(core::ptr::from_mut(padded) as *mut [u64]) };
+    if !analyze_spare(padded, len, jump_dests) {
+        for word in jump_dests.iter_mut() {
+            word.write(0);
+        }
+        // SAFETY: every word zeroed just above.
+        let jump_dests = unsafe { &mut *(core::ptr::from_mut(jump_dests) as *mut [u64]) };
+        if !analyze_with_syscall(padded, len, jump_dests) {
+            analyze(code, jump_dests);
+        }
     }
 }
 
@@ -326,10 +368,19 @@ impl CodeArena {
             };
         };
         let start = chunk.len();
-        chunk.resize(start + words, 0);
-        if let Some(prepared) = chunk.get_mut(start..) {
-            let (jump_dests, padded) = prepared.split_at_mut(len.div_ceil(64));
-            prepare(code, padded, jump_dests);
+        // In place past the chunk's length, which the test above leaves room for: a chunk's
+        // words are reused after a truncation, and zeroing all of them first (a `resize`)
+        // fills every byte the copy and the analysis write again.
+        if let Some(spare) = chunk.spare_capacity_mut().get_mut(..words) {
+            prepare_spare(code, spare);
+            // SAFETY: `prepare_spare` wrote all `words` words past the length.
+            unsafe { chunk.set_len(start + words) };
+        } else {
+            chunk.resize(start + words, 0);
+            if let Some(prepared) = chunk.get_mut(start..) {
+                let (jump_dests, padded) = prepared.split_at_mut(len.div_ceil(64));
+                prepare(code, padded, jump_dests);
+            }
         }
         CodeRef {
             chunk: self.current,
@@ -660,6 +711,33 @@ fn analyze_with_syscall(words: &[u64], len: usize, jump_dests: &mut [u64]) -> bo
 
 #[cfg(not(any(all(target_os = "zkvm", target_vendor = "zisk"), feature = "lambda-jumpdest")))]
 fn analyze_with_syscall(_words: &[u64], _len: usize, _jump_dests: &mut [u64]) -> bool {
+    false
+}
+
+/// [`analyze_with_syscall`] into a bitmap that holds anything, where the call writes every
+/// bitmap word (LambdaVM's: every bit past the code zero too). False, nothing written, where
+/// it does not take the code, and wherever no call is known to write every word: ZisK's call
+/// and the software walk set bits in a zeroed bitmap.
+#[cfg(all(feature = "lambda-jumpdest", not(all(target_os = "zkvm", target_vendor = "zisk"))))]
+fn analyze_spare(words: &[u64], len: usize, jump_dests: &mut [MaybeUninit<u64>]) -> bool {
+    unsafe extern "C" {
+        fn guest_lambda_jump_dest(bitmap: *mut u64, bytecode: *const u8, size: usize) -> bool;
+    }
+    let Some(code) = as_bytes(words).get(FRONT..) else {
+        return false;
+    };
+    if len == 0 || jump_dests.len() != len.div_ceil(64) || code.len() < len.next_multiple_of(8) {
+        return false;
+    }
+    // SAFETY: as in `analyze_with_syscall`; the call only writes the bitmap's words.
+    unsafe { guest_lambda_jump_dest(jump_dests.as_mut_ptr().cast(), code.as_ptr(), len) }
+}
+
+#[cfg(not(all(
+    feature = "lambda-jumpdest",
+    not(all(target_os = "zkvm", target_vendor = "zisk"))
+)))]
+fn analyze_spare(_words: &[u64], _len: usize, _jump_dests: &mut [MaybeUninit<u64>]) -> bool {
     false
 }
 
