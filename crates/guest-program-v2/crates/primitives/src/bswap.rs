@@ -65,11 +65,21 @@ fn opaque(#[allow(unused_mut)] mut value: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::U256;
 
     #[test]
     fn masked_swap_is_swap_bytes() {
         let mut x = 0x0123_4567_89ab_cdefu64;
-        for _ in 0..1000 {
+        let random = core::iter::from_fn(|| {
+            x = x.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(0x7f);
+            Some(x)
+        });
+        let edges = [0, u64::MAX, 0x55aa_55aa_55aa_55aa, 0xaa55_aa55_aa55_aa55];
+        for x in edges
+            .into_iter()
+            .chain((0..8).map(|byte| 0xff << (8 * byte)))
+            .chain(random.take(1000))
+        {
             assert_eq!(
                 swap64_masked(x, 0x00ff_00ff_00ff_00ff, 0x0000_ffff_0000_ffff),
                 x.swap_bytes()
@@ -77,7 +87,38 @@ mod tests {
             assert_eq!(swap64(x), x.swap_bytes());
             assert_eq!(from_be(x.to_be_bytes()), x);
             assert_eq!(to_be(x), x.to_be_bytes());
-            x = x.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(0x7f);
+        }
+    }
+
+    #[test]
+    fn u256_big_endian_conversion_matches_the_standard_byte_order() {
+        let check = |bytes: [u8; 32]| {
+            let word = U256(core::array::from_fn(|limb| {
+                let start = 8 * (3 - limb);
+                u64::from_be_bytes(bytes[start..start + 8].try_into().unwrap())
+            }));
+            assert_eq!(U256::from_be_bytes(&bytes), word, "{bytes:02x?}");
+            assert_eq!(word.to_be_bytes(), bytes, "{word:?}");
+        };
+        check([0; 32]);
+        check([0xff; 32]);
+        for (even, odd) in [(0x55, 0xaa), (0xaa, 0x55)] {
+            check(core::array::from_fn(|i| [even, odd][i % 2]));
+        }
+        for position in 0..32 {
+            let mut bytes = [0; 32];
+            bytes[position] = 0xff;
+            check(bytes);
+        }
+
+        let mut state = 0xd1b5_4a32_d192_ed03u64;
+        for _ in 0..1000 {
+            check(core::array::from_fn(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 56) as u8
+            }));
         }
     }
 }

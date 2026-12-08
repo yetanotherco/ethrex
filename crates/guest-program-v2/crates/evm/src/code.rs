@@ -762,6 +762,118 @@ mod tests {
         dests
     }
 
+    fn spec_bitmap(code: &[u8]) -> Vec<u64> {
+        let mut bitmap = alloc::vec![0; code.len().div_ceil(64)];
+        for dest in spec_jump_dests(code) {
+            bitmap[dest as usize / 64] |= 1 << (dest % 64);
+        }
+        bitmap
+    }
+
+    #[cfg(all(
+        feature = "lambda-jumpdest",
+        not(all(target_os = "zkvm", target_vendor = "zisk"))
+    ))]
+    std::thread_local! {
+        static LAMBDA_CALLS: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
+    }
+
+    // The guest supplies this symbol. Model its full-overwrite contract for the host unit tests.
+    #[cfg(all(
+        feature = "lambda-jumpdest",
+        not(all(target_os = "zkvm", target_vendor = "zisk"))
+    ))]
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn guest_lambda_jump_dest(
+        bitmap: *mut u64,
+        bytecode: *const u8,
+        size: usize,
+    ) -> bool {
+        LAMBDA_CALLS.with(|calls| {
+            let Some(count) = calls.get() else {
+                return false;
+            };
+            // SAFETY: the caller supplies at least size readable bytes and a writable bitmap
+            // with one word per 64 bytes. The destination need not be initialized.
+            let code = unsafe { core::slice::from_raw_parts(bytecode, size) };
+            let expected = spec_bitmap(code);
+            unsafe { core::ptr::copy_nonoverlapping(expected.as_ptr(), bitmap, expected.len()) };
+            calls.set(Some(count + 1));
+            true
+        })
+    }
+
+    fn check_spare_preparation() -> usize {
+        let mut state = 0x0d4c_78bc_42fe_31adu64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut nonempty = 0;
+        let mut check = |code: &[u8]| {
+            let len = code.len();
+            nonempty += usize::from(len != 0);
+            let mut spare = alloc::vec![MaybeUninit::new(u64::MAX); prepared_words(len)];
+            prepare_spare(code, &mut spare);
+            let actual: Vec<u64> = spare
+                .into_iter()
+                // SAFETY: the words were initialized to all ones before the call.
+                .map(|word| unsafe { word.assume_init() })
+                .collect();
+            let (bitmap, padded) = actual.split_at(len.div_ceil(64));
+            assert_eq!(bitmap, spec_bitmap(code), "code {code:02x?}");
+            let mut expected = alloc::vec![0; padded.len() * 8];
+            expected[FRONT..FRONT + len].copy_from_slice(code);
+            assert_eq!(as_bytes(padded), expected, "code {code:02x?}");
+        };
+
+        for len in 0..=130 {
+            check(&alloc::vec![0; len]);
+            let mut truncated = alloc::vec![0x5b; len];
+            if let Some(last) = truncated.last_mut() {
+                *last = 0x7f;
+            }
+            check(&truncated);
+            for push in 0x60..=0x7f {
+                let mut code: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+                check(&code);
+                if len == 0 {
+                    continue;
+                }
+                let at = (next() % len as u64) as usize;
+                // Ensure the planted PUSH is an opcode and has JUMPDEST bytes to skip.
+                for op in &mut code[..at] {
+                    if (0x60..=0x7f).contains(op) {
+                        *op = 0x5b;
+                    }
+                }
+                code[at] = push;
+                let end = (at + 2 + usize::from(push - 0x60)).min(len);
+                code[at + 1..end].fill(0x5b);
+                check(&code);
+            }
+        }
+        nonempty
+    }
+
+    #[test]
+    fn spare_preparation_overwrites_dirty_words_on_the_software_path() {
+        check_spare_preparation();
+    }
+
+    #[test]
+    #[cfg(all(
+        feature = "lambda-jumpdest",
+        not(all(target_os = "zkvm", target_vendor = "zisk"))
+    ))]
+    fn spare_preparation_overwrites_dirty_words_on_the_lambda_path() {
+        LAMBDA_CALLS.set(Some(0));
+        let nonempty = check_spare_preparation();
+        assert_eq!(LAMBDA_CALLS.replace(None), Some(nonempty));
+    }
+
     fn dests(code: &Code, upto: u64) -> BTreeSet<u64> {
         (0..upto).filter(|dest| code.is_jump_dest(*dest)).collect()
     }

@@ -650,41 +650,72 @@ mod tests {
         }
     }
 
-    /// Every length from empty to five words, from each offset of an aligned address, on bytes
-    /// that are zero about a third of the time, through [`zero_bytes`] and straight through the
-    /// word loop.
     #[test]
-    fn zero_bytes_counts_every_length_at_every_alignment() {
+    fn calldata_count_and_intrinsic_gas_match_the_spec_at_every_alignment() {
+        let sender = Address([0xf6; 20]);
+        let tx =
+            decode_transaction(&[0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 1, 1]).unwrap();
+        let check = |data: &[u8], shift: usize, case: core::fmt::Arguments<'_>| {
+            let len = data.len() as u64;
+            let zeros = zero_bytes_one_by_one(data);
+            let tokens = zeros + 4 * (len - zeros);
+            assert_eq!(
+                (zero_bytes(data), zero_bytes_by_word(data)),
+                (zeros, zeros),
+                "{case}, alignment {shift}, length {len}",
+            );
+            let tx = Transaction {
+                to: Some(sender),
+                data,
+                ..tx
+            };
+            assert_eq!(
+                intrinsic_cost::<Bpo2>(&tx, &sender),
+                IntrinsicGas {
+                    execution: 21_000 + 4 * tokens,
+                    calldata_floor: 21_000 + 10 * tokens,
+                },
+                "{case}, alignment {shift}, length {len}, BPO2",
+            );
+            assert_eq!(
+                intrinsic_cost::<Amsterdam>(&tx, &sender),
+                IntrinsicGas {
+                    execution: 12_000 + 4 * tokens,
+                    calldata_floor: 12_000 + 64 * len,
+                },
+                "{case}, alignment {shift}, length {len}, Amsterdam",
+            );
+        };
+
         let mut state = 0x9e37_79b9_7f4a_7c15u64;
-        let buffer: Vec<u8> = (0..64)
-            .map(|_| {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1);
-                match state >> 61 {
-                    0..=2 => 0,
-                    bits => NONZERO[bits as usize % 4],
-                }
-            })
-            .collect();
+        let mut buffer = [0x42; 96 + 16];
         let aligned = buffer.as_ptr().align_offset(8);
-        assert_eq!((zero_bytes(&[]), zero_bytes_by_word(&[])), (0, 0));
         for shift in 0..8 {
-            for len in 0..=40 {
-                let data = &buffer[aligned + shift..aligned + shift + len];
-                let expected = zero_bytes_one_by_one(data);
-                let counts = (zero_bytes(data), zero_bytes_by_word(data));
-                assert_eq!(counts, (expected, expected), "{shift} {len}");
+            for len in 0..=96 {
+                let data = &mut buffer[aligned + shift..aligned + shift + len];
+                for byte in data.iter_mut() {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    *byte = if state.is_multiple_of(3) {
+                        0
+                    } else {
+                        (state >> 56) as u8
+                    };
+                }
+                check(data, shift, format_args!("random"));
+                data.fill(0);
+                check(data, shift, format_args!("all zero"));
+                for (position, byte) in data.iter_mut().enumerate() {
+                    *byte = NONZERO[position % NONZERO.len()];
+                }
+                check(data, shift, format_args!("all nonzero"));
+                for position in 0..len {
+                    let nonzero = core::mem::replace(&mut data[position], 0);
+                    check(data, shift, format_args!("single zero at {position}"));
+                    data[position] = nonzero;
+                }
             }
-        }
-        let zeros = [0u8; 40];
-        let ones = [0xffu8; 40];
-        for len in 0..=40 {
-            let all = len as u64;
-            let counts = (zero_bytes(&zeros[..len]), zero_bytes_by_word(&zeros[..len]));
-            assert_eq!(counts, (all, all));
-            let counts = (zero_bytes(&ones[..len]), zero_bytes_by_word(&ones[..len]));
-            assert_eq!(counts, (0, 0));
         }
     }
 

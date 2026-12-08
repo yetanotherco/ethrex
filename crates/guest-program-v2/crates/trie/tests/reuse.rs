@@ -6,15 +6,17 @@ mod support;
 
 use std::cell::Cell;
 
-use crypto::{Crypto, HostCrypto};
+use crypto::{Crypto, HostCrypto, KeccakState};
 use primitives::{Address, B256};
-use support::{branch, index, keccak, list, reference, string};
-use trie::{TrieKind, Tries};
+use support::{branch, index, keccak, leaf, list, reference, string};
+use trie::post_state::{Dispatch, Taken};
+use trie::{TrieKind, Tries, WitnessIndex};
 
 /// [`HostCrypto`], counting its keccaks.
 #[derive(Default)]
 struct Counting {
     keccaks: Cell<usize>,
+    suffix_hashes: Cell<usize>,
 }
 
 impl Crypto for Counting {
@@ -25,6 +27,24 @@ impl Crypto for Counting {
     fn keccak256_parts(&self, parts: &[&[u8]]) -> B256 {
         self.keccaks.set(self.keccaks.get() + 1);
         HostCrypto.keccak256_parts(parts)
+    }
+    fn keccak256_keeping(&self, _data: &[u8], _kept: &mut [KeccakState]) -> (B256, usize) {
+        panic!("the witness index requested kept states");
+    }
+    fn keccak256_resumed(&self, _data: &[u8], _original: &[u8], _kept: &[KeccakState]) -> B256 {
+        panic!("the witness index resumed from kept states");
+    }
+    fn keccak256_resumed_after(
+        &self,
+        original: &[u8],
+        blocks: usize,
+        rest: &[u8],
+        kept: &[KeccakState],
+    ) -> B256 {
+        assert!(kept.is_empty());
+        self.suffix_hashes.set(self.suffix_hashes.get() + 1);
+        let prefix = &original[..blocks * crypto::parts::KECCAK_RATE];
+        self.keccak256_parts(&[prefix, rest])
     }
     fn sha256(&self, data: &[u8]) -> B256 {
         HostCrypto.sha256(data)
@@ -129,6 +149,48 @@ fn a_changed_value_hashes_its_path() {
     assert_eq!(
         run(&entries, &root, &[(&[0x10], &changed)]),
         (keccak(&expected), 2)
+    );
+}
+
+#[test]
+fn a_full_branch_edit_hashes_without_kept_states() {
+    let children: Vec<_> = (0..16u8).map(|slot| leaf(&[0], &[slot; 40])).collect();
+    let mut slots: Vec<_> = children
+        .iter()
+        .enumerate()
+        .map(|(slot, child)| (slot, reference(child)))
+        .collect();
+    let original = branch(&slots, &[]);
+    let root = keccak(&original);
+    let crypto = Counting::default();
+    let witness = WitnessIndex::build(
+        core::iter::once(original.as_slice()).chain(children.iter().map(Vec::as_slice)),
+        core::iter::empty(),
+        &crypto,
+    );
+    assert_eq!(witness.node_count(), 17);
+    let mut tries = Tries::new(witness, TrieKind::Plain);
+
+    // The last slot changes after three whole Keccak blocks.
+    let last = [0xf1; 40];
+    slots[15].1 = reference(&leaf(&[0], &last));
+    assert_eq!(
+        tries.root_after_writes(&root, false, &[(&[0xf0], &last)], &crypto),
+        Ok(keccak(&branch(&slots, &[]))),
+    );
+    assert_eq!(crypto.suffix_hashes.get(), 1);
+
+    // The batch edit compares a full branch against its witness encoding.
+    slots[14].1 = reference(&leaf(&[0], &OTHER));
+    assert_eq!(
+        tries.root_after_writes_with(
+            &root,
+            false,
+            &[(&[0xe0], &OTHER), (&[0xf0], &last)],
+            &crypto,
+            Dispatch::Batch,
+        ),
+        (Ok(keccak(&branch(&slots, &[]))), Taken::Batch),
     );
 }
 
