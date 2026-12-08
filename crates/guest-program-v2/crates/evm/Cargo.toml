@@ -28,6 +28,9 @@ tail-calls = []
 # The JUMPDEST bitmap from a `guest_lambda_jump_dest` symbol the guest binary defines (LambdaVM's
 # proven analysis call), off ZisK; the software walk when it answers false.
 lambda-jumpdest = []
+# Calldata's zero bytes counted with byte-lane sums and a multiply instead of a popcount a word,
+# for a RISC-V target without one (`gas::zero_bytes_by_word`).
+lane-sum = []
 # Big-endian words (memory, immediates, keys) swapped in three masked stages
 # (`primitives::bswap`), for a RISC-V target without a byte-reverse instruction.
 masked-bswap = ["primitives/masked-bswap"]

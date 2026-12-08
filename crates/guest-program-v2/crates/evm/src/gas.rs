@@ -223,6 +223,7 @@ fn zero_bytes(data: &[u8]) -> u64 {
 /// its own high bit or by the carry out of its low seven bits, and no carry crosses into the
 /// next byte. With the low bits set as well, a word's popcount is 56 plus its nonzero bytes, so
 /// 64 minus it is its zero bytes.
+#[cfg(not(feature = "lane-sum"))]
 #[inline(never)]
 fn zero_bytes_by_word(data: &[u8]) -> u64 {
     const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
@@ -237,6 +238,44 @@ fn zero_bytes_by_word(data: &[u8]) -> u64 {
         .sum();
     let outside = head.iter().chain(tail).filter(|byte| **byte == 0).count() as u64;
     outside + 64 * words.len() as u64 - set
+}
+
+/// [`zero_bytes`] of calldata of any length, with no popcount, which a target without one
+/// expands into some twenty instructions a word. As above, bit 7 of each byte of
+/// `((word & LOW) + LOW) | word` is set exactly when the byte is nonzero; shifted down to bit 0,
+/// those flags are summed byte lane by byte lane over at most 255 words, so no lane carries,
+/// and each run's lanes are summed with one multiply ([`sum_lanes`]).
+#[cfg(feature = "lane-sum")]
+#[inline(never)]
+fn zero_bytes_by_word(data: &[u8]) -> u64 {
+    const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let (head, rest) = data.split_at(data.as_ptr().align_offset(8).min(data.len()));
+    let (words, tail) = rest.as_chunks::<8>();
+    let mut nonzero = 0u64;
+    for run in words.chunks(255) {
+        let mut lanes = 0u64;
+        for word in run {
+            let word = u64::from_ne_bytes(*word);
+            lanes += ((((word & LOW) + LOW) | word) >> 7) & ONES;
+        }
+        nonzero += sum_lanes(lanes);
+    }
+    let outside = head.iter().chain(tail).filter(|byte| **byte == 0).count() as u64;
+    outside + 8 * words.len() as u64 - nonzero
+}
+
+/// The sum of `lanes`' eight byte lanes, each at most 255. A multiply by `0x0101..01` would
+/// carry past a byte, so the even and odd lanes are first added into four 16-bit lanes of at
+/// most 510; in their product with `0x0001_0001_0001_0001` the 16-bit lane `k` is the sum of
+/// lanes `0..=k`, at most 2,040, so no lane carries and the top one is the whole sum.
+#[cfg(feature = "lane-sum")]
+#[inline(always)]
+fn sum_lanes(lanes: u64) -> u64 {
+    const EVEN: u64 = 0x00ff_00ff_00ff_00ff;
+    const PAIRS: u64 = 0x0001_0001_0001_0001;
+    let pairs = (lanes & EVEN) + ((lanes >> 8) & EVEN);
+    pairs.wrapping_mul(PAIRS) >> 48
 }
 
 /// BPO2's `calculate_intrinsic_cost(tx)`: `TX_BASE`, the calldata's tokens, a creation and its
@@ -646,6 +685,39 @@ mod tests {
             assert_eq!(counts, (all, all));
             let counts = (zero_bytes(&ones[..len]), zero_bytes_by_word(&ones[..len]));
             assert_eq!(counts, (0, 0));
+        }
+    }
+
+    /// Calldata of many words, past the 255 words whose byte lanes one sum holds before it could
+    /// carry: every byte nonzero, every byte zero, and a mix, at each offset.
+    #[test]
+    fn zero_bytes_counts_long_calldata() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mixed: Vec<u8> = (0..8 * 600)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                if state.is_multiple_of(3) {
+                    0
+                } else {
+                    NONZERO[(state >> 8) as usize % 4]
+                }
+            })
+            .collect();
+        let nonzero = [0xffu8; 8 * 600];
+        let zero = [0u8; 8 * 600];
+        for data in [&mixed[..], &nonzero[..], &zero[..]] {
+            for shift in 0..8 {
+                for len in [8 * 255, 8 * 255 + 8, 8 * 510 + 3, 8 * 599 - shift] {
+                    let data = &data[shift..shift + len];
+                    assert_eq!(
+                        zero_bytes_by_word(data),
+                        zero_bytes_one_by_one(data),
+                        "{shift} {len}"
+                    );
+                }
+            }
         }
     }
 
