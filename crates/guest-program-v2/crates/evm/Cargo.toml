@@ -28,6 +28,9 @@ tail-calls = []
 # The JUMPDEST bitmap from a `guest_lambda_jump_dest` symbol the guest binary defines (LambdaVM's
 # proven analysis call), off ZisK; the software walk when it answers false.
 lambda-jumpdest = []
+# Big-endian words (memory, immediates, keys) swapped in three masked stages
+# (`primitives::bswap`), for a RISC-V target without a byte-reverse instruction.
+masked-bswap = ["primitives/masked-bswap"]
 # ZisK profile tags per component and per precompile (crypto's `profile`).
 profiling = ["crypto/profiling"]
 

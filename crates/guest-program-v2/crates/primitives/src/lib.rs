@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod avl;
+pub mod bswap;
 pub mod chunks;
 pub mod fixed_bytes;
 pub mod hash_table;

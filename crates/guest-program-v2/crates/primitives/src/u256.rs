@@ -23,7 +23,7 @@ impl U256 {
         let mut limbs = [0u64; 4];
         let (words, _) = bytes.as_chunks::<8>();
         for (limb, word) in limbs.iter_mut().rev().zip(words) {
-            *limb = u64::from_be_bytes(*word);
+            *limb = crate::bswap::from_be(*word);
         }
         Self(limbs)
     }
@@ -32,7 +32,7 @@ impl U256 {
         let mut bytes = [0u8; 32];
         let (words, _) = bytes.as_chunks_mut::<8>();
         for (word, limb) in words.iter_mut().zip(self.0.iter().rev()) {
-            *word = limb.to_be_bytes();
+            *word = crate::bswap::to_be(*limb);
         }
         bytes
     }

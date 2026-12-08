@@ -12,3 +12,6 @@ publish = false
 # The counting allocator and the index tables' leftover check other crates' tests use
 # (`testing`).
 test-support = []
+# Big-endian words swapped in three masked stages instead of LLVM's byte-at-a-time expansion
+# (`bswap`), for a RISC-V target without a byte-reverse instruction.
+masked-bswap = []

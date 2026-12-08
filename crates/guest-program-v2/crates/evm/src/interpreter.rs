@@ -5080,7 +5080,7 @@ unsafe fn immediate_words<const N: usize>(ip: *const u8) -> Word {
     while limb * 8 < N {
         // SAFETY: guaranteed by the caller.
         let bytes = unsafe { last.sub(7 + 8 * limb).cast::<[u8; 8]>().read_unaligned() };
-        let value = u64::from_be_bytes(bytes);
+        let value = primitives::bswap::from_be(bytes);
         let width = N - limb * 8;
         word[limb] = if width >= 8 {
             value
@@ -5101,7 +5101,7 @@ unsafe fn immediate_words<const N: usize>(ip: *const u8) -> Word {
 unsafe fn load_word(at: *const u8) -> Word {
     // SAFETY: guaranteed by the caller.
     let limb = |offset: usize| unsafe {
-        u64::from_be_bytes(at.add(offset).cast::<[u8; 8]>().read_unaligned())
+        primitives::bswap::from_be(at.add(offset).cast::<[u8; 8]>().read_unaligned())
     };
     [limb(24), limb(16), limb(8), limb(0)]
 }
@@ -5186,7 +5186,7 @@ unsafe fn store_word(at: *mut u8, word: &Word) {
         unsafe {
             at.add(offset)
                 .cast::<[u8; 8]>()
-                .write_unaligned(limb.to_be_bytes())
+                .write_unaligned(primitives::bswap::to_be(limb))
         };
     }
 }
