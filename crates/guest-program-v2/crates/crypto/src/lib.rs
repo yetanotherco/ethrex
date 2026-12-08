@@ -97,6 +97,10 @@ pub trait Crypto {
     /// large to copy into one buffer, such as a transaction inside its trie leaf.
     fn keccak256_parts(&self, parts: &[&[u8]]) -> B256;
 
+    /// Whether [`Crypto::keccak256_keeping`] writes states. Where it writes none (the default),
+    /// a witness index keeps none either, and spends no room or fill on them.
+    const KEEPS_STATES: bool = false;
+
     /// `keccak256(data)`, writing into `kept[j]` the sponge state after `data`'s first `j + 1`
     /// whole 136-byte blocks, for every `j` below `kept.len()` and `data.len() / 136`; also returns
     /// how many states it wrote. The default writes none.

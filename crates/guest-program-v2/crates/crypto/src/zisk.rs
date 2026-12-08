@@ -457,6 +457,8 @@ impl Crypto for ZiskCrypto {
         crate::parts::keccak256_parts(parts, keccak_f)
     }
 
+    const KEEPS_STATES: bool = true;
+
     /// On our sponge (`parts::keccak256_keeping`), since the library routine keeps no state, with
     /// the message read where it lies: an aligned copy first costs more than the misaligned reads
     /// it saves. A message with no whole block to keep goes the usual way. Out of line, so that the

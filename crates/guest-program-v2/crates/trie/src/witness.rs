@@ -332,7 +332,9 @@ impl<'a> WitnessIndex<'a> {
             KeccakKey,
             |bytes| NodeEntry { bytes, summary: 0 },
             |node| node.bytes.len() >= MIN_BRANCH_LEN,
-            Some(&mut kept),
+            // A crypto that keeps no states gets no room for them: zeroing it alone is a fill
+            // of up to 8 MiB on a target whose fresh allocations are not known to be zeroed.
+            C::KEEPS_STATES.then_some(&mut kept),
             Some(&mut branch_sized),
         );
         Self {

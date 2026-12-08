@@ -105,6 +105,8 @@ impl Crypto for HostCrypto {
         hash
     }
 
+    const KEEPS_STATES: bool = true;
+
     /// The sponge of `parts` over `tiny_keccak`'s keccak-f, so host runs keep and resume as the
     /// ZisK arm does.
     fn keccak256_keeping(&self, data: &[u8], kept: &mut [KeccakState]) -> (B256, usize) {
