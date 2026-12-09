@@ -1,7 +1,10 @@
 //! State reads around SSTORE, CALL and SELFDESTRUCT gas and static checks, using a pre-state
 //! that records every read that reaches it. Both forks check known CALL gas costs before
-//! reading the target. BPO2 checks static context after charging value CALL and SELFDESTRUCT,
-//! and reads the SSTORE slot before charging once the stipend sentry has passed.
+//! reading the target. In a static frame, where a value CALL, an SSTORE and a SELFDESTRUCT halt
+//! whatever they would read, BPO2 reads nothing: the value CALL once its known costs fit, the
+//! SSTORE once the stipend sentry has passed, the SELFDESTRUCT once its known costs fit. Outside
+//! a static frame, BPO2 reads the SSTORE slot before charging once the sentry has passed, and the
+//! SELFDESTRUCT beneficiary before charging.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -29,6 +32,7 @@ enum Read {
 struct World {
     accounts: BTreeMap<Address, Account>,
     unavailable_account: Option<Address>,
+    unavailable_slot: Option<(Address, B256)>,
     codes: BTreeMap<B256, Vec<u8>>,
 }
 
@@ -74,6 +78,9 @@ impl<'w> StateSource<'w> for Recording<'w> {
         _: &C,
     ) -> Result<U256, StateError> {
         self.reads.borrow_mut().push(Read::Storage(*address, *key));
+        if self.world.unavailable_slot == Some((*address, *key)) {
+            return Err(StateError::Placeholder);
+        }
         Ok(U256::ONE)
     }
 
@@ -219,12 +226,16 @@ fn slot_zero() -> Read {
 }
 
 #[test]
-fn read_order_bpo2_sstore_in_a_static_frame_reads_the_slot_before_failing() {
-    // Static check last: the original and current values are read first (one read of the
-    // slot), then the charge, then the static check fails.
+fn read_order_bpo2_sstore_in_a_static_frame_reads_nothing() {
+    // Past the sentry the static check fails before the slot is read; within the sentry the
+    // frame is out of gas first, as in the spec.
     let world = world();
-    let (halt, reads) = run::<Bpo2>(&world, &SSTORE, 100_000, true);
-    assert_eq!((halt, reads), (STATIC, vec![slot_zero()]));
+    for gas in [6 + 2_301, 100_000] {
+        let (halt, reads) = run::<Bpo2>(&world, &SSTORE, gas, true);
+        assert_eq!((halt, reads), (STATIC, vec![]), "{gas}");
+    }
+    let (halt, reads) = run::<Bpo2>(&world, &SSTORE, 6 + 2_300, true);
+    assert_eq!((halt, reads), (OUT_OF_GAS, vec![]));
 }
 
 #[test]
@@ -257,17 +268,18 @@ fn read_order_amsterdam_sstore_in_a_static_frame_reads_nothing() {
 }
 
 #[test]
-fn read_order_bpo2_call_with_value_in_a_static_frame_reads_the_target_first() {
-    // The target's account and code are read (`access_delegation`), the charge passes, and
-    // only then does the static check fail.
+fn read_order_bpo2_call_with_value_in_a_static_frame_reads_nothing() {
+    // The cold access and the transfer fit (2,600 + 9,000), so the static check fails before
+    // the target is read; one gas short of them the frame is out of gas first.
     let world = world();
     let code = call(0xf1, &TARGET, 1, 0);
-    let (halt, reads) = run::<Bpo2>(&world, &code, 100_000, true);
-    let expected = vec![
-        Read::Account(TARGET),
-        Read::Code(code_hash(&world, &TARGET)),
-    ];
-    assert_eq!((halt, reads), (STATIC, expected));
+    let known = pushes(0xf1) + 2_600 + 9_000;
+    for gas in [known, known + 1, 100_000] {
+        let (halt, reads) = run::<Bpo2>(&world, &code, gas, true);
+        assert_eq!((halt, reads), (STATIC, vec![]), "{gas}");
+    }
+    let (halt, reads) = run::<Bpo2>(&world, &code, known - 1, true);
+    assert_eq!((halt, reads), (OUT_OF_GAS, vec![]));
 }
 
 #[test]
@@ -279,12 +291,58 @@ fn read_order_amsterdam_call_with_value_in_a_static_frame_reads_nothing() {
 }
 
 #[test]
-fn read_order_bpo2_selfdestruct_in_a_static_frame_reads_the_beneficiary_first() {
-    // An absent beneficiary: it is read, and the originator's balance, already loaded, is
-    // checked before the charge; the static check comes after.
+fn read_order_bpo2_selfdestruct_in_a_static_frame_reads_nothing() {
+    // SELFDESTRUCT's 5,000 and the cold access's 2,600 fit, so the static check fails before
+    // the beneficiary is read; one gas short of them the frame is out of gas first.
     let world = world();
-    let (halt, reads) = run::<Bpo2>(&world, &selfdestruct(&BENEFICIARY), 100_000, true);
-    assert_eq!((halt, reads), (STATIC, vec![Read::Account(BENEFICIARY)]));
+    let code = selfdestruct(&BENEFICIARY);
+    let known = 3 + 5_000 + 2_600;
+    for gas in [known, known + 1, 100_000] {
+        let (halt, reads) = run::<Bpo2>(&world, &code, gas, true);
+        assert_eq!((halt, reads), (STATIC, vec![]), "{gas}");
+    }
+    let (halt, reads) = run::<Bpo2>(&world, &code, known - 1, true);
+    assert_eq!((halt, reads), (OUT_OF_GAS, vec![]));
+    // A warm beneficiary costs no access.
+    let warm = [BENEFICIARY];
+    let known = 3 + 5_000;
+    assert_eq!(
+        run_with_warm_accounts::<Bpo2>(&world, &code, known, true, &warm),
+        (STATIC, vec![])
+    );
+    assert_eq!(
+        run_with_warm_accounts::<Bpo2>(&world, &code, known - 1, true, &warm),
+        (OUT_OF_GAS, vec![])
+    );
+}
+
+#[test]
+fn read_order_bpo2_static_frame_writes_halt_on_a_witness_without_their_target() {
+    // The witness lacks the value CALL's target, the SSTORE's slot or the SELFDESTRUCT's
+    // beneficiary. Outside a static frame each reads it and finds the witness short; in a
+    // static frame each halts as the spec does, whatever it holds, and reads nothing.
+    let missing = Halt::Abort(Fatal::State(StateError::Placeholder));
+    let mut world = world();
+    world.unavailable_account = Some(BENEFICIARY);
+    world.unavailable_slot = Some((CONTRACT, B256::ZERO));
+    let value_call = call(0xf1, &BENEFICIARY, 1, 0);
+    let cases: [(&[u8], Read); 3] = [
+        (&value_call, Read::Account(BENEFICIARY)),
+        (&SSTORE, slot_zero()),
+        (&selfdestruct(&BENEFICIARY), Read::Account(BENEFICIARY)),
+    ];
+    for (code, read) in cases {
+        assert_eq!(
+            run::<Bpo2>(&world, code, 100_000, false),
+            (missing, vec![read]),
+            "{code:02x?}"
+        );
+        assert_eq!(
+            run::<Bpo2>(&world, code, 100_000, true),
+            (STATIC, vec![]),
+            "{code:02x?}"
+        );
+    }
 }
 
 #[test]
@@ -331,8 +389,8 @@ fn read_order_amsterdam_selfdestruct_failing_check_gas_reads_nothing() {
 #[test]
 fn read_order_bpo2_call_family_checks_known_costs_before_reading() {
     let world = world();
-    // Two words of output memory cost 6 gas. Static BPO2 CALL with value
-    // checks static context after charging, while CALLCODE can pass value.
+    // Two words of output memory cost 6 gas. A static BPO2 CALL with value halts on the static
+    // check once these costs fit, without reading the target; CALLCODE can pass value.
     for (op, value, warm, is_static, base, paid_halt) in [
         (0xf1, 1, &[TARGET][..], true, 9_106, STATIC),
         (0xf2, 1, &[][..], true, 11_606, Halt::Child),
@@ -347,10 +405,14 @@ fn read_order_bpo2_call_family_checks_known_costs_before_reading() {
             "opcode {op:#04x} below cost"
         );
         for gas in [gas, gas + 1] {
-            let reads = vec![
-                Read::Account(TARGET),
-                Read::Code(code_hash(&world, &TARGET)),
-            ];
+            let reads = if paid_halt == STATIC {
+                vec![]
+            } else {
+                vec![
+                    Read::Account(TARGET),
+                    Read::Code(code_hash(&world, &TARGET)),
+                ]
+            };
             assert_eq!(
                 run_with_warm_accounts::<Bpo2>(&world, &code, gas, is_static, warm),
                 (paid_halt, reads),

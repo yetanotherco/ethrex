@@ -5,8 +5,9 @@
 //! Each reads state only where the spec does, after the checks it makes first: SLOAD after its
 //! access charge, SSTORE after the sentry, so a frame that halts on gas never records the read
 //! in the block access list. BPO2's SSTORE ([`sstore_reading_first`]) reads its slot before its
-//! charge and its static check (`bpo2/vm/instructions/storage.py`), which the witness must then
-//! hold.
+//! charge (`bpo2/vm/instructions/storage.py`), which the witness must then hold; in a static
+//! frame it halts before the read, where the spec reads and then fails the charge or the static
+//! check (see `crate::system` on why the outcome is the spec's).
 
 use primitives::{Address, B256, U256};
 
@@ -128,14 +129,20 @@ pub(crate) fn sstore<F: Fork, H: Host>(frame: &mut Frame<'_>, host: &mut H) -> S
     Ok(())
 }
 
-/// BPO2's `sstore` (`bpo2/vm/instructions/storage.py`): after the pops and the stipend sentry
-/// the original and current values are read, then the access and EIP-2200's write cost are
-/// priced and the refunds adjusted, then the charge, and only then the static check.
+/// BPO2's `sstore` (`bpo2/vm/instructions/storage.py`): after the pops and the stipend sentry,
+/// a static frame halts without reading the slot (the spec reads it and halts at its charge or
+/// its static check); otherwise the original and current values are read, then the access and
+/// EIP-2200's write cost are priced and the refunds adjusted, then the charge.
 pub(crate) fn sstore_reading_first<F: Fork, H: Host>(frame: &mut Frame<'_>, host: &mut H) -> Step {
     let key = slot(frame.pop()?);
     let new_value = U256(frame.pop()?);
     if frame.gas_left() <= F::GAS_CALL_STIPEND {
         return Err(OUT_OF_GAS);
+    }
+    // The frame halts whatever the slot holds, so it is not read (the spec reads it and then
+    // fails the charge or the static check).
+    if frame.is_static {
+        return Err(WRITE_IN_STATIC_CONTEXT);
     }
     let slot = host.slot(&frame.address, &key);
     let original = host.storage_original(&slot).map_err(Halt::Abort)?;
@@ -178,9 +185,6 @@ pub(crate) fn sstore_reading_first<F: Fork, H: Host>(frame: &mut Frame<'_>, host
     let charged = meter.charge_gas(gas_cost);
     frame.set_meter(meter);
     charged.map_err(|_| OUT_OF_GAS)?;
-    if frame.is_static {
-        return Err(WRITE_IN_STATIC_CONTEXT);
-    }
     host.set_storage(&slot, new_value);
     frame.pc += 1;
     Ok(())
