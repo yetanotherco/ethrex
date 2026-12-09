@@ -1,7 +1,7 @@
 //! The CALL and CREATE families and SELFDESTRUCT (`vm/instructions/system.py`).
 //!
 //! Each handler keeps its spec function's order of pops, static check, gas checks, state reads
-//! and charges (BPO2's CALL family aside, below), which the block access list and the witness
+//! and charges (BPO2 aside, below), which the block access list and the witness
 //! see: the CALL family checks
 //! that it can pay the access, the transfer and the memory before it reads the target, and
 //! CREATE, CREATE2 and SELFDESTRUCT halt in a static frame before popping. A handler that spawns
@@ -11,7 +11,7 @@
 //! balance, nonce, collision) settle here without a child.
 //!
 //! BPO2 ([`Fork::READS_BEFORE_CHECKS`]) departs from `bpo2/vm/instructions/system.py`'s read
-//! order on purpose, in two ways. The spec reads the target, and a delegated target's delegate,
+//! order on purpose, in three ways. The spec reads the target, and a delegated target's delegate,
 //! before its one charge; the CALL family (`*_bpo2`) checks the costs known without state (the
 //! access, the transfer, the memory) before reading the target, and the delegate's access before
 //! reading the delegate. And the spec checks the static context of CALL with value and of
@@ -24,8 +24,9 @@
 //! kind reaches nothing. What changes is that a witness without the accounts such a call would
 //! have read validates. Witnesses from clients that stop such a call before those reads (LEVM
 //! since ethrex #6877) lack them; LEVM and revm also check the static context before any read.
-//! Outside a static frame, SELFDESTRUCT still reads its beneficiary before its charge, as the
-//! spec does.
+//! SELFDESTRUCT, in any frame, also checks its 5,000 and the beneficiary's access before reading
+//! the beneficiary, as geth and revm do; the spec reads it first and then fails a charge that is
+//! at least that.
 
 use crypto::KECCAK_EMPTY;
 use primitives::{Address, B256, U256};
@@ -546,23 +547,6 @@ fn access_delegation<F: Fork, H: Host>(
     }
 }
 
-/// An account BPO2 reads before the charge that pays for it. The overlay keeps the read only
-/// when the account is warm by then: `paid` (its frame had the gas for a cold access, which
-/// warmed it) or warm before. An account read cold by a frame that cannot pay fails the charge,
-/// and is read without a trace, so the halt keeps nothing no gas paid for.
-fn read_before_charge<F: Fork, H: Host>(
-    host: &mut H,
-    address: &Address,
-    paid: bool,
-) -> Result<Account, Halt> {
-    let read = if paid || is_warm::<F, H>(host, address) {
-        host.account(address)
-    } else {
-        host.account_uncached(address)
-    };
-    read.map_err(Halt::Abort)
-}
-
 /// BPO2's `call`: the access, the transfer and the memory checked, then, in a static frame, a
 /// call that moves value halts; otherwise the target is warmed and read and its delegate's
 /// access checked before the delegate is read, its creation priced when value would revive it,
@@ -932,37 +916,33 @@ pub(crate) fn selfdestruct<F: Fork, H: Host>(frame: &mut Frame<'_>, host: &mut H
     Err(Halt::Stop)
 }
 
-/// BPO2's `selfdestruct`: in a static frame, the costs known without the beneficiary checked
-/// and then the static halt, nothing read; otherwise the beneficiary warmed and read, and the
-/// originator's balance read when the beneficiary is not alive, before the charge; the balance
-/// moves, and a contract created in this transaction loses what it holds (the burn) and is
-/// scheduled for destruction (EIP-6780).
+/// BPO2's `selfdestruct`: the costs known without the beneficiary (5,000, and the cold access
+/// when it is cold) checked before anything is read, then, in a static frame, the static halt;
+/// otherwise the beneficiary warmed and read, and the originator's balance read when the
+/// beneficiary is not alive, before the charge; the balance moves, and a contract created in
+/// this transaction loses what it holds (the burn) and is scheduled for destruction (EIP-6780).
 pub(crate) fn selfdestruct_reading_first<F: Fork, H: Host>(
     frame: &mut Frame<'_>,
     host: &mut H,
 ) -> Step {
     let beneficiary = masked_address(&frame.pop()?);
+    let is_cold = !is_warm::<F, H>(host, &beneficiary);
     let mut gas_cost = F::GAS_SELFDESTRUCT;
-    if frame.is_static {
-        // The frame halts whatever the beneficiary holds, so it is not read: out of gas when
-        // the frame cannot pay the costs known without it, as the spec's charge would fail,
-        // else the static check.
-        if !is_warm::<F, H>(host, &beneficiary) {
-            gas_cost += F::GAS_COLD_ACCOUNT_ACCESS;
-        }
-        frame.check_gas(gas_cost)?;
-        return Err(WRITE_IN_STATIC_CONTEXT);
-    }
-    let paid = frame.gas_left() >= F::GAS_COLD_ACCOUNT_ACCESS;
-    if !is_warm::<F, H>(host, &beneficiary) {
-        // Warmed only when the frame can pay the cold access, as `access` does.
-        if paid {
-            warm::<F, H>(host, &beneficiary);
-        }
+    if is_cold {
         gas_cost += F::GAS_COLD_ACCOUNT_ACCESS;
     }
+    // The spec's charge is at least this, so a frame that cannot pay it is out of gas whatever
+    // the beneficiary holds, and a static frame halts whatever it holds: neither reads it, as
+    // geth and revm do not.
+    frame.check_gas(gas_cost)?;
+    if frame.is_static {
+        return Err(WRITE_IN_STATIC_CONTEXT);
+    }
+    if is_cold {
+        warm::<F, H>(host, &beneficiary);
+    }
     let originator = frame.address;
-    if read_before_charge::<F, H>(host, &beneficiary, paid)? == EMPTY_ACCOUNT
+    if host.account(&beneficiary).map_err(Halt::Abort)? == EMPTY_ACCOUNT
         && !host
             .account(&originator)
             .map_err(Halt::Abort)?

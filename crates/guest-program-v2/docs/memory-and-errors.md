@@ -164,10 +164,9 @@ A frame short of the threshold learns whether the access is cold from lookups th
 (`Host::slot_is_warm`, `Host::is_account_warm`), and then fails as out of gas. SSTORE fails
 before its lookup (`crates/evm/src/storage.rs`). BPO2 reads some state before its charge, as the
 spec does (`forks/bpo2/vm/instructions/storage.py:sstore` and `system.py`): SSTORE reads the
-original and current values after its stipend sentry, and SELFDESTRUCT reads its beneficiary. The
-beneficiary read goes through `read_before_charge` (`crates/evm/src/system.rs`), which uses
-`State::account_uncached` and keeps nothing when the frame cannot pay the cold access. The CALL
-family does not: it checks the access, the transfer and the memory before reading its target, and
+original and current values after its stipend sentry. SELFDESTRUCT does not: it checks its 5,000
+and the cold access before reading its beneficiary, as geth and revm do. Nor does the CALL
+family: it checks the access, the transfer and the memory before reading its target, and
 the delegate's access before reading a delegated target's delegate, where the spec reads both
 before its one charge. And in a static frame, SSTORE, CALL with value and SELFDESTRUCT halt
 before reading at all, where the spec reads and then fails its charge or its static check. Each

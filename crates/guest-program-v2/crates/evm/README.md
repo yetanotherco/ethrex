@@ -501,9 +501,7 @@ the access's cold cost: 2,100 gas for a slot, 3,000 for an account on Amsterdam 
 and SSTORE's stipend sentry of 2,301. Such a frame either pays for the access or halts burning at
 least that much, so every entry is paid for by gas, and a block's overlay is bounded by its gas. A
 frame below the line tells warm from cold without the lookup that would add an entry (`cold_slot`,
-`src/storage.rs`; `access`, `src/system.rs`), and where BPO2 reads before its charge (a
-SELFDESTRUCT's beneficiary), it reads uncached (`read_before_charge`, `src/system.rs`;
-`account_uncached`, `src/state.rs`). Without
+`src/storage.rs`; `access`, `src/system.rs`). Without
 this, a block could make millions of cold accesses that each fail their charge and leave an entry
 of hundreds of bytes. Section 4 has why this is invisible to the spec.
 
@@ -608,8 +606,9 @@ How the code gates them:
   `BUILDER_REQUESTS` (EIP-8282), `SELFDESTRUCT_BURNS` (before EIP-8246) and `READS_BEFORE_CHECKS`.
 - **Read order.** With `READS_BEFORE_CHECKS` (BPO2's `vm/instructions/storage.py` and
   `system.py`), the cold table installs BPO2's handlers (`*_reading_first`, `*_bpo2`): SSTORE reads
-  its slot after the stipend sentry and before its charge; SELFDESTRUCT reads its beneficiary
-  before its charge; the CALL family checks the access, the transfer and the memory before
+  its slot after the stipend sentry and before its charge; SELFDESTRUCT checks its 5,000 and the
+  beneficiary's access before reading it, and reads it before the rest of its charge; the CALL
+  family checks the access, the transfer and the memory before
   reading its target, and the delegate's access before reading a delegated target's delegate. In a
   static frame, SSTORE (after the sentry), CALL with value and SELFDESTRUCT (once the costs known
   without state fit) halt before any read. Section 4 has why these departures from the spec's
@@ -697,8 +696,10 @@ output.
   target's delegate; the spec reads both before its one charge, which fails whenever either check
   does. In a static frame, BPO2's CALL with value halts once those costs fit, before reading the
   target; the spec reads it and fails its charge or its static check.
-- BPO2's SELFDESTRUCT reads its beneficiary before its charge, as the spec does; in a static frame
-  it halts once SELFDESTRUCT's cost and the access fit, before the read.
+- BPO2's SELFDESTRUCT checks its 5,000 and the beneficiary's access before reading the
+  beneficiary, as geth and revm do; the spec reads it first, and its charge, which is at least
+  that, then fails whenever the check does. In a static frame it halts once those costs fit,
+  before the read; otherwise it reads the beneficiary before charging for a new account.
 - No state is read in debt: every cold handler starts with a checkpoint, and SELFBALANCE charges
   before it reads.
 
@@ -731,8 +732,7 @@ records nothing.
 Tests: `src/frames.rs` (`an_access_whose_charge_fails_leaves_no_entry`,
 `a_bpo2_access_one_gas_short_of_its_cold_cost_leaves_no_entry`,
 `a_bpo2_call_short_of_its_delegates_cold_access_leaves_no_delegate_entry`), `tests/execution.rs`
-(`an_access_whose_charge_fails_leaves_the_block_unchanged`), `src/state.rs`
-(`an_uncached_read_adds_no_entry_and_counts_no_item`).
+(`an_access_whose_charge_fails_leaves_the_block_unchanged`).
 
 ### The fast interpreter equals the reference
 

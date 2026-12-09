@@ -124,15 +124,6 @@ pub trait StateSource<'a> {
 
     /// `get_code` on the pre-state, for a hash other than `keccak256(b"")`.
     fn code(&mut self, code_hash: &B256) -> Result<&'a [u8], StateError>;
-
-    /// [`Self::account`] that a source which caches keeps nothing of.
-    fn account_uncached<C: Crypto>(
-        &mut self,
-        address: &Address,
-        crypto: &C,
-    ) -> Result<Option<Account>, StateError> {
-        self.account(address, crypto)
-    }
 }
 
 impl<'a> StateSource<'a> for trie::WitnessState<'a> {
@@ -155,14 +146,6 @@ impl<'a> StateSource<'a> for trie::WitnessState<'a> {
 
     fn code(&mut self, code_hash: &B256) -> Result<&'a [u8], StateError> {
         trie::WitnessState::nonempty_code(self, code_hash)
-    }
-
-    fn account_uncached<C: Crypto>(
-        &mut self,
-        address: &Address,
-        crypto: &C,
-    ) -> Result<Option<Account>, StateError> {
-        trie::WitnessState::account_uncached(self, address, crypto)
     }
 }
 
@@ -1055,25 +1038,6 @@ impl<'a, S: StateSource<'a>> State<'a, S> {
     ) -> Result<Option<Account>, Fatal> {
         crypto::profile_scope!(State);
         self.current(address, crypto)
-    }
-
-    /// `get_account_optional` that adds no entry and counts no item: the overlay's account if
-    /// it holds one, else the source's, uncached. For BPO2's reads before a charge their frame
-    /// cannot pay, which fails and must leave nothing behind (BPO2 keeps no access list).
-    pub fn account_uncached<C: Crypto>(
-        &mut self,
-        address: &Address,
-        crypto: &C,
-    ) -> Result<Option<Account>, Fatal> {
-        crypto::profile_scope!(State);
-        if let Some(entry) = self
-            .accounts
-            .get_hinted(self.account_hint, address)
-            .filter(|entry| entry.loaded)
-        {
-            return Ok(entry.current);
-        }
-        Ok(self.source.account_uncached(address, crypto)?)
     }
 
     /// As [`Self::account_warm`], for the account.
@@ -2259,34 +2223,6 @@ mod tests {
         let fresh = state.slot(&Address([0xcc; 20]), &key(1));
         assert_eq!(state.storage_at(&fresh, &crypto), Ok(U256::ZERO));
         agree(&mut state, &Address([0xcc; 20]), 1);
-    }
-
-    /// An uncached read adds no entry and counts no item: a fresh address is read from the
-    /// source each time, an entry that only warms stays unloaded, and a loaded account is
-    /// answered from its entry, its writes included.
-    #[test]
-    fn an_uncached_read_adds_no_entry_and_counts_no_item() {
-        let crypto = HostCrypto;
-        let mut state = state();
-        state.limit_access_list_items(0);
-        assert_eq!(state.account_uncached(&A, &crypto), Ok(Some(funded(100))));
-        assert_eq!(state.account_uncached(&A, &crypto), Ok(Some(funded(100))));
-        assert_eq!((state.accounts.len(), state.source().reads), (0, 2));
-        assert!(state.warm_account(&B));
-        assert_eq!(state.account_uncached(&B, &crypto), Ok(None));
-        assert_eq!(state.accounts().collect::<Vec<_>>(), [(B, None)]);
-        state.limit_access_list_items(usize::MAX);
-        state.set_balance(&A, u(60), &crypto).unwrap();
-        let reads = state.source().reads;
-        assert_eq!(
-            state
-                .account_uncached(&A, &crypto)
-                .unwrap()
-                .unwrap()
-                .balance,
-            u(60)
-        );
-        assert_eq!(state.source().reads, reads);
     }
 
     #[test]

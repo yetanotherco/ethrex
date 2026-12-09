@@ -150,11 +150,6 @@ pub trait Host {
     fn warm_account(&mut self, address: &Address) -> bool;
     /// `get_account`: [`EMPTY_ACCOUNT`] for an absent account.
     fn account(&mut self, address: &Address) -> Result<Account, Fatal>;
-    /// [`Host::account`] that keeps nothing of the read, for a read before a charge its frame
-    /// cannot pay.
-    fn account_uncached(&mut self, address: &Address) -> Result<Account, Fatal> {
-        self.account(address)
-    }
     /// `get_code`.
     fn code(&mut self, code_hash: &B256) -> Result<&[u8], Fatal>;
     /// `increment_nonce`.

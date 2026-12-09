@@ -134,20 +134,6 @@ impl<'a> WitnessState<'a> {
         Ok(self.cached_account(address, crypto)?.account)
     }
 
-    /// [`Self::account`] that caches nothing: the cache's account, else the trie's, which a
-    /// later read walks to again. For a read made before a charge that may fail, which must
-    /// leave nothing behind.
-    pub fn account_uncached<C: Crypto>(
-        &mut self,
-        address: &Address,
-        crypto: &C,
-    ) -> Result<Option<Account>, StateError> {
-        if let Some(cached) = self.accounts.get(address) {
-            return Ok(cached.account);
-        }
-        Ok(self.read_account(address, crypto)?.account)
-    }
-
     /// `get_storage`: zero for an absent account, an empty storage root or an absent slot.
     pub fn storage<C: Crypto>(
         &mut self,
@@ -570,21 +556,6 @@ mod tests {
             );
         }
         assert_eq!(sized.accounts.len(), 100);
-    }
-
-    /// An uncached read leaves the cache as it was: the account is cached by a read that
-    /// caches, and answered from the cache after.
-    #[test]
-    fn an_uncached_read_leaves_the_cache_as_it_was() {
-        let index = WitnessIndex::build(core::iter::empty(), core::iter::empty(), &HostCrypto);
-        let mut state = WitnessState::new(index, EMPTY_TRIE_ROOT);
-        let address = Address([1; 20]);
-        assert_eq!(state.account_uncached(&address, &HostCrypto), Ok(None));
-        assert_eq!(state.accounts.len(), 0);
-        assert_eq!(state.account(&address, &HostCrypto), Ok(None));
-        assert_eq!(state.accounts.len(), 1);
-        assert_eq!(state.account_uncached(&address, &HostCrypto), Ok(None));
-        assert_eq!(state.accounts.len(), 1);
     }
 
     #[test]

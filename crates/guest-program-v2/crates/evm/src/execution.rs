@@ -173,13 +173,6 @@ impl<'a, S: StateSource<'a>, C: Crypto> Host for TxHost<'_, 'a, S, C> {
         self.state.account_or_empty(address, self.crypto)
     }
 
-    fn account_uncached(&mut self, address: &Address) -> Result<Account, Fatal> {
-        Ok(self
-            .state
-            .account_uncached(address, self.crypto)?
-            .unwrap_or_else(|| *self.state.empty_account()))
-    }
-
     fn code(&mut self, code_hash: &B256) -> Result<&[u8], Fatal> {
         Ok(self.state.code(code_hash)?)
     }

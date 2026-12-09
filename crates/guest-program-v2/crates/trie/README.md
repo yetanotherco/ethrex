@@ -270,8 +270,6 @@ time.
 - Each slot's secured key (`keccak(slot)`) is cached per slot.
 - A storage trie is decoded on the first storage read of an account with that non-empty storage
   root; the empty-trie root reads zero without a walk.
-- `account_uncached` reads past the cache and stores nothing, for a read the EVM makes before a
-  charge that may fail, so a failed access leaves no entry behind.
 
 `decode_account` is as lenient as the spec's: leading zeros in the nonce and balance, and an empty
 string or empty list as a field's default.

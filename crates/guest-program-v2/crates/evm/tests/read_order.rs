@@ -353,13 +353,32 @@ fn read_order_amsterdam_selfdestruct_in_a_static_frame_reads_nothing() {
 }
 
 #[test]
-fn read_order_bpo2_selfdestruct_that_cannot_pay_reads_the_beneficiary() {
-    // 4,000 gas is short of SELFDESTRUCT's 5,000.
-    let world = world();
-    let (halt, reads) = run::<Bpo2>(&world, &selfdestruct(&BENEFICIARY), 3 + 4_000, false);
+fn read_order_bpo2_selfdestruct_that_cannot_pay_reads_nothing() {
+    // Short of SELFDESTRUCT's 5,000 and the cold access's 2,600, the frame is out of gas before
+    // the beneficiary is read, as in geth and revm; at that cost it reads it. The witness here
+    // lacks the beneficiary, so a read would abort.
+    let mut world = world();
+    world.unavailable_account = Some(BENEFICIARY);
+    let code = selfdestruct(&BENEFICIARY);
+    let known = 3 + 5_000 + 2_600;
+    for gas in [3, 3 + 4_000, 3 + 5_000, known - 1] {
+        let (halt, reads) = run::<Bpo2>(&world, &code, gas, false);
+        assert_eq!((halt, reads), (OUT_OF_GAS, vec![]), "{gas}");
+    }
+    let missing = Halt::Abort(Fatal::State(StateError::Placeholder));
     assert_eq!(
-        (halt, reads),
-        (OUT_OF_GAS, vec![Read::Account(BENEFICIARY)])
+        run::<Bpo2>(&world, &code, known, false),
+        (missing, vec![Read::Account(BENEFICIARY)])
+    );
+    // A warm beneficiary costs no access: 5,000 is enough to read it.
+    let warm = [BENEFICIARY];
+    assert_eq!(
+        run_with_warm_accounts::<Bpo2>(&world, &code, 3 + 5_000 - 1, false, &warm),
+        (OUT_OF_GAS, vec![])
+    );
+    assert_eq!(
+        run_with_warm_accounts::<Bpo2>(&world, &code, 3 + 5_000, false, &warm),
+        (missing, vec![Read::Account(BENEFICIARY)])
     );
 }
 

@@ -24,8 +24,7 @@
 //!   An entry that only warms an address or a slot is made only by a frame that holds the
 //!   access's cold cost (a slot's 2,100 gas, an account's 2,600, 3,000 on Amsterdam, an
 //!   SSTORE's 2,301-gas sentry), which pays it or, when the charge fails, halts and burns at
-//!   least it; a frame short of it is told a cold access by lookups that add nothing, and
-//!   BPO2's reads before a charge it cannot pay keep nothing (`State::account_uncached`), so a
+//!   least it; a frame short of it is told a cold access by lookups that add nothing, so a
 //!   block makes at most one for each 2,100 gas its transactions spend before refunds:
 //!   `g / 2,100` on Amsterdam, whose block gas counts gas before refunds (EIP-7778), and
 //!   `1.25 g / 2,100` on BPO2, whose block gas counts it after them, each refund at most a fifth
