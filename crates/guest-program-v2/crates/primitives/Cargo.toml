@@ -17,3 +17,6 @@ test-support = []
 masked-bswap = []
 # With `masked-bswap`: a zero word is returned as it is, one branch instead of the swap.
 zero-limb-skip = []
+# LambdaVM's byte-swap call (`ECALL -24`, register in and out) for every swap on riscv64; over
+# `masked-bswap` when both are on.
+bswap-call = []

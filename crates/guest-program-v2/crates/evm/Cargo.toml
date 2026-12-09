@@ -35,6 +35,7 @@ lane-sum = []
 # (`primitives::bswap`), for a RISC-V target without a byte-reverse instruction.
 masked-bswap = ["primitives/masked-bswap"]
 zero-limb-skip = ["primitives/zero-limb-skip"]
+bswap-call = ["primitives/bswap-call"]
 # ZisK profile tags per component and per precompile (crypto's `profile`).
 profiling = ["crypto/profiling"]
 

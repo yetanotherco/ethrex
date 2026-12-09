@@ -11,7 +11,14 @@
 /// `x` with its bytes reversed.
 #[inline(always)]
 pub fn swap64(x: u64) -> u64 {
-    #[cfg(feature = "masked-bswap")]
+    #[cfg(all(feature = "bswap-call", target_arch = "riscv64"))]
+    {
+        swap64_call(x)
+    }
+    #[cfg(all(
+        feature = "masked-bswap",
+        not(all(feature = "bswap-call", target_arch = "riscv64"))
+    ))]
     {
         swap64_masked(
             x,
@@ -19,10 +26,32 @@ pub fn swap64(x: u64) -> u64 {
             opaque(0x0000_ffff_0000_ffff),
         )
     }
-    #[cfg(not(feature = "masked-bswap"))]
+    #[cfg(not(any(
+        feature = "masked-bswap",
+        all(feature = "bswap-call", target_arch = "riscv64")
+    )))]
     {
         x.swap_bytes()
     }
+}
+
+/// LambdaVM's byte-swap call (`ECALL -24`): `a0` in, `a0` out with its bytes reversed. The call
+/// reads and writes no memory and no other register.
+#[cfg(all(feature = "bswap-call", target_arch = "riscv64"))]
+#[inline(always)]
+fn swap64_call(x: u64) -> u64 {
+    const BSWAP64_CALL: u64 = (-24i64) as u64;
+    let mut value = x;
+    // SAFETY: the call writes `a0` alone and touches no memory.
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            inout("a0") value,
+            in("a7") BSWAP64_CALL,
+            options(pure, nomem, nostack, preserves_flags)
+        );
+    }
+    value
 }
 
 /// The big-endian word in `bytes`.
