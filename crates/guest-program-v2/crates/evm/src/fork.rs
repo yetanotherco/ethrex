@@ -153,10 +153,9 @@ pub trait Fork: 'static {
     /// balance.
     const SELFDESTRUCT_BURNS: bool;
     /// BPO2's order (`bpo2/vm/instructions/storage.py`, `system.py`): SSTORE reads its slot
-    /// after the stipend sentry and before its charge and the static check; the CALL family and
-    /// SELFDESTRUCT read their targets before their gas and static checks. Without it,
-    /// Amsterdam's (`vm/instructions/storage.py:sstore`, `system.py`): the static check and the
-    /// state-independent `check_gas` come first.
+    /// after the stipend sentry and before its charge and the static check. SELFDESTRUCT reads
+    /// before charging. CALL with value and SELFDESTRUCT check static context after charging.
+    /// Amsterdam checks static context first.
     const READS_BEFORE_CHECKS: bool;
 
     /// The precompile at `address`, if `PRE_COMPILED_CONTRACTS` holds one.

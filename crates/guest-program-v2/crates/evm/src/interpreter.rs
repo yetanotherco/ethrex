@@ -4801,10 +4801,10 @@ const fn cold_table<F: Fork, H: Host>() -> [Handler<H>; 256] {
         table[0xf0] = system::create::<F, H>;
         table[0xf5] = system::create2::<F, H>;
         if F::READS_BEFORE_CHECKS {
-            table[0xf1] = system::call_reading_first::<F, H>;
-            table[0xf2] = system::callcode_reading_first::<F, H>;
-            table[0xf4] = system::delegatecall_reading_first::<F, H>;
-            table[0xfa] = system::staticcall_reading_first::<F, H>;
+            table[0xf1] = system::call_bpo2::<F, H>;
+            table[0xf2] = system::callcode_bpo2::<F, H>;
+            table[0xf4] = system::delegatecall_bpo2::<F, H>;
+            table[0xfa] = system::staticcall_bpo2::<F, H>;
             table[0xff] = system::selfdestruct_reading_first::<F, H>;
         } else {
             table[0xf1] = system::call::<F, H>;

@@ -9,11 +9,8 @@
 //! child and resumes the frame. The early aborts of `generic_call` and `generic_create` (depth,
 //! balance, nonce, collision) settle here without a child.
 //!
-//! BPO2 orders the CALL family and SELFDESTRUCT the other way ([`Fork::READS_BEFORE_CHECKS`]):
-//! each reads its target, and a delegated target's delegate, before any gas check, and CALL with
-//! value and SELFDESTRUCT check the static context only after their charge. Those handlers
-//! (`*_reading_first`) follow `bpo2/vm/instructions/system.py`, so a frame that fails there has
-//! read what the spec's has, and the witness must hold it.
+//! BPO2 CALLs check the known gas costs before reading the target or its delegate.
+//! CALL with value and SELFDESTRUCT check the static context after the charge.
 
 use crypto::KECCAK_EMPTY;
 use primitives::{Address, B256, U256};
@@ -507,36 +504,27 @@ pub(crate) fn staticcall<F: Fork, H: Host>(frame: &mut Frame<'_>, host: &mut H) 
     )
 }
 
-/// BPO2's `access_delegation`: `address`'s code read and, for a delegation, the delegate
-/// warmed and its code read, all before any charge, `gas` left for the delegate's access.
-/// `address` is warm ([`cold_call_short_of_gas`] takes the other case). Returns the account
-/// whose code runs, that code's hash, whether it is a delegate, and the delegate's access cost.
+/// Resolve the target and its delegate after checking the state-independent call costs.
 fn access_delegation<F: Fork, H: Host>(
     host: &mut H,
     address: &Address,
     gas: u64,
 ) -> Result<(Address, B256, bool, u64), Halt> {
-    let hash = host.account(address).map_err(Halt::Abort)?.code_hash;
-    let delegate = crate::delegation::delegated_address(host.code(&hash).map_err(Halt::Abort)?);
-    match delegate {
-        None => Ok((*address, hash, false, 0)),
-        Some(delegate) => access_delegate::<F, H>(host, &delegate, gas),
+    let (code_address, hash, delegation) = resolve::<F, H>(host, address)?;
+    if let Some(cost) = delegation {
+        if gas < cost {
+            return Err(OUT_OF_GAS);
+        }
+        warm::<F, H>(host, &code_address);
+        Ok((
+            code_address,
+            read_code_hash(host, &code_address)?,
+            true,
+            cost,
+        ))
+    } else {
+        Ok((*address, hash, false, 0))
     }
-}
-
-/// [`access_delegation`]'s delegate: warmed when `gas` covers a cold access, then read. Out of
-/// line, as few calls go to a delegated account.
-#[inline(never)]
-fn access_delegate<F: Fork, H: Host>(
-    host: &mut H,
-    delegate: &Address,
-    gas: u64,
-) -> Result<(Address, B256, bool, u64), Halt> {
-    let cost = access::<F, H>(host, delegate, gas);
-    let paid = gas >= F::GAS_COLD_ACCOUNT_ACCESS;
-    let hash = read_before_charge::<F, H>(host, delegate, paid)?.code_hash;
-    host.code(&hash).map_err(Halt::Abort)?;
-    Ok((*delegate, hash, true, cost))
 }
 
 /// An account BPO2 reads before the charge that pays for it. The overlay keeps the read only
@@ -556,61 +544,37 @@ fn read_before_charge<F: Fork, H: Host>(
     read.map_err(Halt::Abort)
 }
 
-/// A BPO2 call to a cold `address` by a frame that cannot pay a cold access, which fails its
-/// charge: the reads the spec makes first ([`access_delegation`], and `address` again for its
-/// liveness when `value` moves), without a trace, then the failure. Out of line, as few frames
-/// come to a call this short of gas.
-#[cold]
-#[inline(never)]
-fn cold_call_short_of_gas<F: Fork, H: Host>(host: &mut H, address: &Address, value: bool) -> Step {
-    let hash = read_before_charge::<F, H>(host, address, false)?.code_hash;
-    if let Some(delegate) =
-        crate::delegation::delegated_address(host.code(&hash).map_err(Halt::Abort)?)
-    {
-        let hash = read_before_charge::<F, H>(host, &delegate, false)?.code_hash;
-        host.code(&hash).map_err(Halt::Abort)?;
-    }
-    if value {
-        read_before_charge::<F, H>(host, address, false)?;
-    }
-    Err(OUT_OF_GAS)
-}
-
-/// BPO2's `call`: the target warmed and read (its delegate too), its creation priced when value
-/// would revive it, then one charge, then the static check for a call that moves value. A
-/// memory range no gas can pay for fails at the charge, after the reads, as the spec's
-/// unbounded integers make it.
-pub(crate) fn call_reading_first<F: Fork, H: Host>(frame: &mut Frame<'_>, host: &mut H) -> Step {
+/// BPO2 CALL checks the gas costs known before reading the target.
+pub(crate) fn call_bpo2<F: Fork, H: Host>(frame: &mut Frame<'_>, host: &mut H) -> Step {
     let gas = U256(frame.pop()?);
     let to = masked_address(&frame.pop()?);
     let value = U256(frame.pop()?);
     let words = pop_ranges(frame)?;
-    let ranges = ranges::<F>(frame, &words);
-    let gas_left = frame.gas_left();
-    if gas_left < F::GAS_COLD_ACCOUNT_ACCESS && !is_warm::<F, H>(host, &to) {
-        return cold_call_short_of_gas::<F, H>(host, &to, !value.is_zero());
-    }
-    let mut access = access::<F, H>(host, &to, gas_left);
-    let (code_address, code_hash, delegated, delegate_cost) =
-        access_delegation::<F, H>(host, &to, gas_left.saturating_sub(access))?;
-    access += delegate_cost;
-    let create = if value.is_zero() || is_alive(host, &to)? {
-        0
-    } else {
-        F::GAS_NEW_ACCOUNT
-    };
+    let ranges = ranges::<F>(frame, &words)?;
     let transfer = if value.is_zero() {
         0
     } else {
         F::GAS_CALL_VALUE
     };
-    let ranges = ranges?;
+    let access = access_cost::<F>(!is_warm::<F, H>(host, &to));
+    let base = access
+        .saturating_add(transfer)
+        .saturating_add(ranges.memory_cost);
+    frame.check_gas(base)?;
+    warm::<F, H>(host, &to);
+    let (code_address, code_hash, delegated, delegate_cost) =
+        access_delegation::<F, H>(host, &to, frame.gas_left() - base)?;
+    let create = if value.is_zero() || is_alive(host, &to)? {
+        0
+    } else {
+        F::GAS_NEW_ACCOUNT
+    };
     let (cost, child_gas) = gas::message_call_gas::<F>(
         &value,
         &gas,
         frame.gas_left(),
         ranges.memory_cost,
-        access + create + transfer,
+        access + delegate_cost + create + transfer,
     );
     frame.charge(cost.saturating_add(ranges.memory_cost))?;
     if frame.is_static && !value.is_zero() {
@@ -643,7 +607,7 @@ pub(crate) fn call_reading_first<F: Fork, H: Host>(frame: &mut Frame<'_>, host: 
 /// BPO2's `callcode`, `delegatecall` and `staticcall`, which differ only in what they pop and
 /// the call they set up: `code_address` warmed and read (its delegate too), then one charge of
 /// the access, the transfer for a CALLCODE with value, the forwarded gas and the memory.
-fn delegating_call_reading_first<F: Fork, H: Host>(
+fn delegating_call_bpo2<F: Fork, H: Host>(
     frame: &mut Frame<'_>,
     host: &mut H,
     kind: CallKind,
@@ -655,19 +619,21 @@ fn delegating_call_reading_first<F: Fork, H: Host>(
         CallKind::DelegateCall | CallKind::StaticCall => U256::ZERO,
     };
     let words = pop_ranges(frame)?;
-    let ranges = ranges::<F>(frame, &words);
-    let gas_left = frame.gas_left();
-    if gas_left < F::GAS_COLD_ACCOUNT_ACCESS && !is_warm::<F, H>(host, &address) {
-        return cold_call_short_of_gas::<F, H>(host, &address, false);
-    }
-    let mut extra = access::<F, H>(host, &address, gas_left);
+    let ranges = ranges::<F>(frame, &words)?;
+    let transfer = if value.is_zero() {
+        0
+    } else {
+        F::GAS_CALL_VALUE
+    };
+    let access = access_cost::<F>(!is_warm::<F, H>(host, &address));
+    let base = access
+        .saturating_add(transfer)
+        .saturating_add(ranges.memory_cost);
+    frame.check_gas(base)?;
+    warm::<F, H>(host, &address);
     let (code_address, code_hash, delegated, delegate_cost) =
-        access_delegation::<F, H>(host, &address, gas_left.saturating_sub(extra))?;
-    extra += delegate_cost;
-    if !value.is_zero() {
-        extra += F::GAS_CALL_VALUE;
-    }
-    let ranges = ranges?;
+        access_delegation::<F, H>(host, &address, frame.gas_left() - base)?;
+    let extra = access + transfer + delegate_cost;
     let (cost, child_gas) =
         gas::message_call_gas::<F>(&value, &gas, frame.gas_left(), ranges.memory_cost, extra);
     frame.charge(cost.saturating_add(ranges.memory_cost))?;
@@ -709,27 +675,27 @@ enum CallKind {
 }
 
 /// BPO2's `callcode`.
-pub(crate) fn callcode_reading_first<F: Fork, H: Host>(
+pub(crate) fn callcode_bpo2<F: Fork, H: Host>(
     frame: &mut Frame<'_>,
     host: &mut H,
 ) -> Step {
-    delegating_call_reading_first::<F, H>(frame, host, CallKind::CallCode)
+    delegating_call_bpo2::<F, H>(frame, host, CallKind::CallCode)
 }
 
 /// BPO2's `delegatecall`.
-pub(crate) fn delegatecall_reading_first<F: Fork, H: Host>(
+pub(crate) fn delegatecall_bpo2<F: Fork, H: Host>(
     frame: &mut Frame<'_>,
     host: &mut H,
 ) -> Step {
-    delegating_call_reading_first::<F, H>(frame, host, CallKind::DelegateCall)
+    delegating_call_bpo2::<F, H>(frame, host, CallKind::DelegateCall)
 }
 
 /// BPO2's `staticcall`.
-pub(crate) fn staticcall_reading_first<F: Fork, H: Host>(
+pub(crate) fn staticcall_bpo2<F: Fork, H: Host>(
     frame: &mut Frame<'_>,
     host: &mut H,
 ) -> Step {
-    delegating_call_reading_first::<F, H>(frame, host, CallKind::StaticCall)
+    delegating_call_bpo2::<F, H>(frame, host, CallKind::StaticCall)
 }
 
 /// `compute_contract_address`: `keccak256(rlp([sender, nonce]))[12:]`.
