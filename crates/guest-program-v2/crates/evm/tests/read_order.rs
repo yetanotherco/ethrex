@@ -483,6 +483,57 @@ fn read_order_bpo2_call_family_on_a_partial_witness_requires_only_affordable_acc
 }
 
 #[test]
+fn read_order_bpo2_a_target_delegating_to_itself_is_its_own_warm_delegate() {
+    // SELF designates itself. The call's own access warms it before its designation is
+    // resolved, so the delegate's access is the warm 100 on top of the cold 2,600, as in the
+    // spec, where the target joins the accessed addresses before the delegation is priced.
+    const SELF: Address = Address([0x5e; 20]);
+    let mut indicator = vec![0xef, 0x01, 0x00];
+    indicator.extend_from_slice(&SELF.0);
+    let world = world().with(SELF, 0, &indicator);
+    let reads = vec![Read::Account(SELF), Read::Code(code_hash(&world, &SELF))];
+    for op in [0xf1, 0xf2, 0xf4, 0xfa] {
+        let code = call(op, &SELF, 0, 0);
+        let cost = pushes(op) + 2_600 + 100;
+        assert_eq!(
+            run::<Bpo2>(&world, &code, cost - 1, false),
+            (OUT_OF_GAS, reads.clone()),
+            "opcode {op:#04x}"
+        );
+        for gas in [cost, cost + 1] {
+            let (halt, run_reads) = run::<Bpo2>(&world, &code, gas, false);
+            assert_eq!(halt, Halt::Child, "opcode {op:#04x} with {gas} gas");
+            assert_eq!(run_reads[..2], reads[..], "opcode {op:#04x} with {gas} gas");
+        }
+    }
+}
+
+#[test]
+fn read_order_bpo2_a_precompile_target_is_warm_and_read_once_its_access_fits() {
+    // Precompiles are warm from the transaction's start: a call to one costs the warm 100,
+    // short of which nothing is read; with it, the precompile's account is read and the call
+    // set up (the frames run the precompile).
+    const IDENTITY: Address = Address([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]);
+    let world = world();
+    for op in [0xf1, 0xf2, 0xf4, 0xfa] {
+        let code = call(op, &IDENTITY, 0, 0);
+        let cost = pushes(op) + 100;
+        assert_eq!(
+            run::<Bpo2>(&world, &code, cost - 1, false),
+            (OUT_OF_GAS, vec![]),
+            "opcode {op:#04x}"
+        );
+        for gas in [cost, cost + 1] {
+            assert_eq!(
+                run::<Bpo2>(&world, &code, gas, false),
+                (Halt::Child, vec![Read::Account(IDENTITY)]),
+                "opcode {op:#04x} with {gas} gas"
+            );
+        }
+    }
+}
+
+#[test]
 fn read_order_bpo2_value_call_prices_new_account_after_reading() {
     let world = world();
     let code = call(0xf1, &BENEFICIARY, 1, 0);

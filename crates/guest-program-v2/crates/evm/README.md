@@ -501,8 +501,9 @@ the access's cold cost: 2,100 gas for a slot, 3,000 for an account on Amsterdam 
 and SSTORE's stipend sentry of 2,301. Such a frame either pays for the access or halts burning at
 least that much, so every entry is paid for by gas, and a block's overlay is bounded by its gas. A
 frame below the line tells warm from cold without the lookup that would add an entry (`cold_slot`,
-`src/storage.rs`; `access`, `src/system.rs`), and where BPO2 reads before its charge, it reads
-uncached (`cold_call_short_of_gas`, `src/system.rs`; `account_uncached`, `src/state.rs`). Without
+`src/storage.rs`; `access`, `src/system.rs`), and where BPO2 reads before its charge (a
+SELFDESTRUCT's beneficiary), it reads uncached (`read_before_charge`, `src/system.rs`;
+`account_uncached`, `src/state.rs`). Without
 this, a block could make millions of cold accesses that each fail their charge and leave an entry
 of hundreds of bytes. Section 4 has why this is invisible to the spec.
 
@@ -606,9 +607,13 @@ How the code gates them:
   `BLOCK_GAS_BEFORE_REFUNDS` (EIP-7778), `TRANSFER_LOGS` (EIP-7708), `BLOCK_ACCESS_LIST` (EIP-7928),
   `BUILDER_REQUESTS` (EIP-8282), `SELFDESTRUCT_BURNS` (before EIP-8246) and `READS_BEFORE_CHECKS`.
 - **Read order.** With `READS_BEFORE_CHECKS` (BPO2's `vm/instructions/storage.py` and
-  `system.py`), the cold table installs the `*_reading_first` handlers: SSTORE reads its slot after
-  the stipend sentry and before its charge and static check; the CALL family and SELFDESTRUCT read
-  their target (and a delegated target's delegate) before any gas check.
+  `system.py`), the cold table installs BPO2's handlers (`*_reading_first`, `*_bpo2`): SSTORE reads
+  its slot after the stipend sentry and before its charge; SELFDESTRUCT reads its beneficiary
+  before its charge; the CALL family checks the access, the transfer and the memory before
+  reading its target, and the delegate's access before reading a delegated target's delegate. In a
+  static frame, SSTORE (after the sentry), CALL with value and SELFDESTRUCT (once the costs known
+  without state fit) halt before any read. Section 4 has why these departures from the spec's
+  read order leave every outcome the spec's.
 - **Selection.** `stateless` picks the instantiation once, from the schema id
   (`crates/stateless/src/lib.rs`).
 
@@ -669,18 +674,31 @@ running the ZisK arm on the host's models of `arith256`.
 
 ### State reads at the spec's points
 
-The witness must hold exactly the reads the spec makes: a guest that read elsewhere would accept a
-witness the spec rejects, or reject one it accepts. So every handler keeps its spec function's order
-of pops, static check, gas checks, reads and charges, Amsterdam's and BPO2's each.
+The witness must hold the reads the spec makes: a guest that read more would reject a witness the
+spec accepts. So every handler keeps its spec function's order of pops, static check, gas checks,
+reads and charges, Amsterdam's and BPO2's each, with one kind of exception: BPO2 skips a read the
+spec makes where the frame halts whatever the read returns (below). Such a read cannot change the
+outcome, so skipping it changes no result; it only lets a witness without that account or slot
+validate, as witnesses from clients that skip it (LEVM, revm) are. The halt's kind can differ
+(static where the spec runs out of gas); every exceptional halt settles alike, all gas consumed and
+the frame reverted, and a static frame is never a transaction's top frame, so the kind reaches no
+output.
 
 - BALANCE, EXTCODESIZE, EXTCODECOPY, EXTCODEHASH and SELFBALANCE read the account only after their
   charge.
 - SLOAD reads after its access charge. SSTORE reads after its static check and the stipend sentry
-  (Amsterdam), or after the sentry but before its charge and static check (BPO2). SLOAD's in-line
+  (Amsterdam), or after the sentry but before its charge (BPO2), where a static frame halts after
+  the sentry without reading the slot (the spec reads it, then fails its charge or its static
+  check). SLOAD's in-line
   arm keeps that order: a slot it answers from the state was read before and is read no more, and
   every other slot takes `storage::load_slot`, the accesses `storage::sload` makes, in their order.
-- Amsterdam's CALL family checks it can pay the access, the transfer and the memory before reading
-  the target; BPO2's reads the target, and a delegated target's delegate, first.
+- The CALL family checks it can pay the access, the transfer and the memory before reading the
+  target, on both forks. BPO2's then checks the delegate's access before reading a delegated
+  target's delegate; the spec reads both before its one charge, which fails whenever either check
+  does. In a static frame, BPO2's CALL with value halts once those costs fit, before reading the
+  target; the spec reads it and fails its charge or its static check.
+- BPO2's SELFDESTRUCT reads its beneficiary before its charge, as the spec does; in a static frame
+  it halts once SELFDESTRUCT's cost and the access fit, before the read.
 - No state is read in debt: every cold handler starts with a checkpoint, and SELFBALANCE charges
   before it reads.
 

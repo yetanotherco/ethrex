@@ -2154,6 +2154,53 @@ mod tests {
     }
 
     #[test]
+    fn a_bpo2_delegated_value_call_forwards_its_gas_and_pays_the_authority() {
+        // CONTRACT calls AUTHORITY, which delegates to DELEGATE, with 7 wei and all its gas.
+        // DELEGATE's code logs the gas its frame starts with, less GAS's own 2 (GAS PUSH0
+        // MSTORE PUSH1 32 PUSH0 LOG0), in AUTHORITY's context. The call pays both cold
+        // accesses and the transfer, and AUTHORITY has code so no account is created; what
+        // is left after that charge (`left`) is forwarded less its 64th, plus the stipend.
+        const AUTHORITY: Address = Address([0xa7; 20]);
+        const DELEGATE: Address = Address([0xd7; 20]);
+        let mut designator = DELEGATION_MARKER.to_vec();
+        designator.extend_from_slice(&DELEGATE.0);
+        let logger = [0x5a, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xa0, 0x00];
+        let mut code = Vec::new();
+        call(&mut code, CALL, &AUTHORITY, 1 << 40, 7, (0, 0), (0, 0));
+        let pushes = u64::from(push_gas(&code));
+        code.push(0x00);
+        let world = World::default()
+            .with(CONTRACT, 1_000, &code)
+            .with(AUTHORITY, 0, &designator)
+            .with(DELEGATE, 0, &logger);
+        let cost = 2 * Bpo2::GAS_COLD_ACCOUNT_ACCESS + Bpo2::GAS_CALL_VALUE;
+        let balance = |outcome: &Outcome, address: Address| {
+            outcome
+                .accounts
+                .iter()
+                .find(|(entry, _)| *entry == address)
+                .and_then(|(_, account)| account.flatten())
+                .map(|account| account.balance)
+        };
+        for left in [0, 1, 63, 64, 64_000] {
+            let outcome = transact::<Bpo2, false>(&world, &[], pushes + cost + left, true).0;
+            assert!(
+                matches!(outcome.result, Ok((_, Halt::Stop))),
+                "{left}: {outcome:?}"
+            );
+            let child_gas = left - left / 64 + Bpo2::GAS_CALL_STIPEND;
+            let mut log = alloc::vec![0xf8, 0x38, 0xf7, 0x94];
+            log.extend_from_slice(&AUTHORITY.0);
+            log.extend([0xc0, 0xa0]);
+            log.extend_from_slice(&U256::from_u64(child_gas - 2).to_be_bytes());
+            assert_eq!(outcome.logs, log, "{left}");
+            assert_eq!(balance(&outcome, CONTRACT), Some(U256::from_u64(993)));
+            assert_eq!(balance(&outcome, AUTHORITY), Some(U256::from_u64(7)));
+            assert_eq!(balance(&outcome, DELEGATE), Some(U256::ZERO));
+        }
+    }
+
+    #[test]
     fn the_frame_stack_keeps_a_slot_a_depth_reserved_once_for_the_block() {
         // A transaction without calls takes the top frame's slot alone.
         let world = World::default().with(CONTRACT, 0, STOP).with(ECHO, 0, STOP);

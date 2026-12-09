@@ -162,11 +162,18 @@ documentation of `crates/stateless/src/execution.rs`. The thresholds:
 
 A frame short of the threshold learns whether the access is cold from lookups that add nothing
 (`Host::slot_is_warm`, `Host::is_account_warm`), and then fails as out of gas. SSTORE fails
-before its lookup (`crates/evm/src/storage.rs`). BPO2 reads some state before its charge: SSTORE
-reads the original and current values, and the CALL family and SELFDESTRUCT read their targets,
-before the gas and static checks (`forks/bpo2/vm/instructions/storage.py:sstore` and
-`system.py` in the spec). Those reads go through `read_before_charge`
-(`crates/evm/src/system.rs`), which uses `State::account_uncached` and keeps nothing.
+before its lookup (`crates/evm/src/storage.rs`). BPO2 reads some state before its charge, as the
+spec does (`forks/bpo2/vm/instructions/storage.py:sstore` and `system.py`): SSTORE reads the
+original and current values after its stipend sentry, and SELFDESTRUCT reads its beneficiary. The
+beneficiary read goes through `read_before_charge` (`crates/evm/src/system.rs`), which uses
+`State::account_uncached` and keeps nothing when the frame cannot pay the cold access. The CALL
+family does not: it checks the access, the transfer and the memory before reading its target, and
+the delegate's access before reading a delegated target's delegate, where the spec reads both
+before its one charge. And in a static frame, SSTORE, CALL with value and SELFDESTRUCT halt
+before reading at all, where the spec reads and then fails its charge or its static check. Each
+skipped read is one where the frame halts whatever it returns, so the outcome is the spec's and
+the skipped read only lets a witness that lacks it validate (`crates/evm/README.md`, section 4,
+"State reads at the spec's points").
 
 **Why this is the spec's behavior.** The spec adds to the accessed sets before `charge_gas`, and
 a failed charge drops them with the child frame: a child's warmed access sets reach its parent
