@@ -120,6 +120,8 @@ type CodeTable<'a> = HashTable<B256, &'a [u8]>;
 pub struct WitnessIndex<'a> {
     nodes: NodeTable<'a>,
     codes: CodeTable<'a>,
+    /// The codes the crypto holds apart from the witness ([`Crypto::known_code`]).
+    known_code: fn(&B256) -> Option<&'static [u8]>,
     kept: KeptStates,
     /// The distinct state entries as long as a branch: the memos the arena presizes
     /// ([`WitnessIndex::branch_sized`]).
@@ -332,6 +334,7 @@ impl<'a> WitnessIndex<'a> {
             KeccakKey,
             |bytes| NodeEntry { bytes, summary: 0 },
             |node| node.bytes.len() >= MIN_BRANCH_LEN,
+            false,
             // A crypto that keeps no states gets no room for them: zeroing it alone is a fill
             // of up to 8 MiB on a target whose fresh allocations are not known to be zeroed.
             C::KEEPS_STATES.then_some(&mut kept),
@@ -346,9 +349,11 @@ impl<'a> WitnessIndex<'a> {
                 |hash| hash,
                 |bytes| bytes,
                 |_| false,
+                true,
                 None,
                 None,
             ),
+            known_code: C::known_code,
             kept,
             branch_sized,
         }
@@ -359,6 +364,7 @@ impl<'a> WitnessIndex<'a> {
         Self {
             nodes: NodeTable::with_capacity(0),
             codes: CodeTable::with_capacity(0),
+            known_code: |_| None,
             kept: KeptStates::new(0),
             branch_sized: 0,
         }
@@ -411,7 +417,10 @@ impl<'a> WitnessIndex<'a> {
     /// The code whose keccak is `hash`.
     #[inline]
     pub fn code(&self, hash: &B256) -> Option<&'a [u8]> {
-        self.codes.get(hash).copied()
+        match self.codes.get(hash) {
+            Some(code) => Some(*code),
+            None => (self.known_code)(hash),
+        }
     }
 
     /// Distinct state entries.
@@ -499,6 +508,8 @@ fn table<'a, I, K, V, S, E, C>(
     key: impl Fn(B256) -> K,
     value: impl Fn(&'a [u8]) -> V,
     counts: impl Fn(&V) -> bool,
+    // The entries are contract codes, hashed by [`Crypto::keccak256_code_entry`].
+    codes: bool,
     mut kept: Option<&mut KeptStates>,
     count: Option<&mut usize>,
 ) -> HashTable<K, V, S, E>
@@ -542,6 +553,7 @@ where
             let hash: *const B256 = match kept.as_deref_mut() {
                 Some(kept) if full => kept.keep(entry, position, crypto, place),
                 _ if entry.is_empty() => place.write(KECCAK_EMPTY),
+                _ if codes => crypto.keccak256_code_entry(entry, place),
                 _ => crypto.keccak256_entry(entry, place),
             };
             let key = hashed(key_slot, hash)?;
@@ -572,6 +584,7 @@ where
             let hash = match kept.as_deref_mut() {
                 Some(kept) if full => *kept.keep(entry, index, crypto, &mut out),
                 _ if entry.is_empty() => KECCAK_EMPTY,
+                _ if codes => *crypto.keccak256_code_entry(entry, &mut out),
                 _ => crypto.keccak256(entry),
             };
             if table.insert_if_absent(key(hash), || value(entry)) {
@@ -769,6 +782,7 @@ mod tests {
         let index = WitnessIndex {
             nodes,
             codes,
+            known_code: |_| None,
             kept: KeptStates::new(0),
             branch_sized: 0,
         };

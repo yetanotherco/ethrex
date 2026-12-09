@@ -115,6 +115,27 @@ pub trait Crypto {
         out.write(self.keccak256(data))
     }
 
+    /// [`Crypto::keccak256_entry`] of a contract code of the witness. A crypto that can bind a
+    /// code to its keccak more cheaply than by hashing it (a pinned table of known codes, each
+    /// under a second digest) answers from that; the default hashes the code.
+    fn keccak256_code_entry<'o>(
+        &self,
+        code: &[u8],
+        out: &'o mut MaybeUninit<B256>,
+    ) -> &'o mut B256 {
+        self.keccak256_entry(code, out)
+    }
+
+    /// The contract code whose keccak is `hash`, when this crypto holds it apart from the witness
+    /// (a pinned dictionary of known codes in the program image, each under its keccak): the
+    /// witness then need not carry the code, and nothing hashes it. The default knows none.
+    fn known_code(_hash: &B256) -> Option<&'static [u8]>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     /// [`Crypto::keccak256_keeping`] of a witness entry, its hash written to `out` as in
     /// [`Crypto::keccak256_entry`]: returns the written hash and how many states it wrote.
     fn keccak256_keeping_entry<'o>(
