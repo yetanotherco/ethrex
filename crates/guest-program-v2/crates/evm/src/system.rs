@@ -675,26 +675,17 @@ enum CallKind {
 }
 
 /// BPO2's `callcode`.
-pub(crate) fn callcode_bpo2<F: Fork, H: Host>(
-    frame: &mut Frame<'_>,
-    host: &mut H,
-) -> Step {
+pub(crate) fn callcode_bpo2<F: Fork, H: Host>(frame: &mut Frame<'_>, host: &mut H) -> Step {
     delegating_call_bpo2::<F, H>(frame, host, CallKind::CallCode)
 }
 
 /// BPO2's `delegatecall`.
-pub(crate) fn delegatecall_bpo2<F: Fork, H: Host>(
-    frame: &mut Frame<'_>,
-    host: &mut H,
-) -> Step {
+pub(crate) fn delegatecall_bpo2<F: Fork, H: Host>(frame: &mut Frame<'_>, host: &mut H) -> Step {
     delegating_call_bpo2::<F, H>(frame, host, CallKind::DelegateCall)
 }
 
 /// BPO2's `staticcall`.
-pub(crate) fn staticcall_bpo2<F: Fork, H: Host>(
-    frame: &mut Frame<'_>,
-    host: &mut H,
-) -> Step {
+pub(crate) fn staticcall_bpo2<F: Fork, H: Host>(frame: &mut Frame<'_>, host: &mut H) -> Step {
     delegating_call_bpo2::<F, H>(frame, host, CallKind::StaticCall)
 }
 

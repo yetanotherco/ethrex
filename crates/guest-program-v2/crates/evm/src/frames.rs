@@ -2122,8 +2122,8 @@ mod tests {
     fn a_bpo2_call_short_of_its_delegates_cold_access_leaves_no_delegate_entry() {
         // TARGET delegates to FRESH and is warm (CONTRACT reads its balance first). CHILD
         // calls it holding the warm access's 100 and one gas short of a cold delegate's 2,600:
-        // the delegate's access is priced on what the target's leaves, so FRESH is read
-        // without a trace and the call halts like an INVALID.
+        // the delegate's access is priced on the remaining gas, so FRESH is skipped
+        // and the call halts like an INVALID.
         const TARGET: Address = Address([0x7a; 20]);
         const FRESH: Address = Address([0xf5; 20]);
         let mut designator = DELEGATION_MARKER.to_vec();
