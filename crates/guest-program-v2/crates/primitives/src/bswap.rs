@@ -37,6 +37,30 @@ pub fn to_be(value: u64) -> [u8; 8] {
     swap64(value).to_le_bytes()
 }
 
+/// [`from_be`] for a limb of an EVM word in memory or calldata, which is often zero (lengths,
+/// offsets, small integers and addresses leave most of a 256-bit word's four limbs zero). With
+/// the `zero-limb-skip` feature a zero limb is returned as it is, its own reversal: one branch
+/// instead of the swap's 13 instructions.
+#[inline(always)]
+pub fn from_be_sparse(bytes: [u8; 8]) -> u64 {
+    let raw = u64::from_le_bytes(bytes);
+    #[cfg(feature = "zero-limb-skip")]
+    if raw == 0 {
+        return 0;
+    }
+    swap64(raw)
+}
+
+/// [`to_be`] for a limb of an EVM word, as [`from_be_sparse`].
+#[inline(always)]
+pub fn to_be_sparse(value: u64) -> [u8; 8] {
+    #[cfg(feature = "zero-limb-skip")]
+    if value == 0 {
+        return [0; 8];
+    }
+    swap64(value).to_le_bytes()
+}
+
 /// The three-stage swap over the byte mask `m8` and the 16-bit mask `m16`.
 #[inline(always)]
 #[cfg_attr(not(feature = "masked-bswap"), allow(dead_code))]
@@ -87,6 +111,8 @@ mod tests {
             assert_eq!(swap64(x), x.swap_bytes());
             assert_eq!(from_be(x.to_be_bytes()), x);
             assert_eq!(to_be(x), x.to_be_bytes());
+            assert_eq!(from_be_sparse(x.to_be_bytes()), x);
+            assert_eq!(to_be_sparse(x), x.to_be_bytes());
         }
     }
 

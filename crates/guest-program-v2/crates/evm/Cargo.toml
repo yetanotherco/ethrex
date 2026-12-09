@@ -34,6 +34,7 @@ lane-sum = []
 # Big-endian words (memory, immediates, keys) swapped in three masked stages
 # (`primitives::bswap`), for a RISC-V target without a byte-reverse instruction.
 masked-bswap = ["primitives/masked-bswap"]
+zero-limb-skip = ["primitives/zero-limb-skip"]
 # ZisK profile tags per component and per precompile (crypto's `profile`).
 profiling = ["crypto/profiling"]
 
