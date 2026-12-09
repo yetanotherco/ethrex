@@ -1,7 +1,8 @@
 //! The CALL and CREATE families and SELFDESTRUCT (`vm/instructions/system.py`).
 //!
 //! Each handler keeps its spec function's order of pops, static check, gas checks, state reads
-//! and charges, which the block access list and the witness see: the CALL family checks
+//! and charges (BPO2's CALL family aside, below), which the block access list and the witness
+//! see: the CALL family checks
 //! that it can pay the access, the transfer and the memory before it reads the target, and
 //! CREATE, CREATE2 and SELFDESTRUCT halt in a static frame before popping. A handler that spawns
 //! a child leaves a [`Pending`] request in the frame after every charge, the child's gas
@@ -9,8 +10,16 @@
 //! child and resumes the frame. The early aborts of `generic_call` and `generic_create` (depth,
 //! balance, nonce, collision) settle here without a child.
 //!
-//! BPO2 CALLs check the known gas costs before reading the target or its delegate.
-//! CALL with value and SELFDESTRUCT check the static context after the charge.
+//! BPO2 ([`Fork::READS_BEFORE_CHECKS`]) checks the static context of CALL with value and of
+//! SELFDESTRUCT only after their charge, and SELFDESTRUCT reads its beneficiary before it, as
+//! `bpo2/vm/instructions/system.py` does. Its CALL family (`*_bpo2`) departs from that file's
+//! read order on purpose: the spec reads the target, and a delegated target's delegate, before
+//! its one charge; these handlers check the costs known without state (the access, the
+//! transfer, the memory) before reading the target, and the delegate's access before reading
+//! the delegate. A call either check stops fails the spec's charge too, whatever those
+//! accounts hold, so every outcome is the spec's; what changes is that a witness without the
+//! accounts such a call would have read validates. Witnesses from clients that stop such a
+//! call before those reads (LEVM since ethrex #6877) lack them.
 
 use crypto::KECCAK_EMPTY;
 use primitives::{Address, B256, U256};
@@ -504,7 +513,11 @@ pub(crate) fn staticcall<F: Fork, H: Host>(frame: &mut Frame<'_>, host: &mut H) 
     )
 }
 
-/// Resolve the target and its delegate after checking the state-independent call costs.
+/// BPO2's `access_delegation`, once the call's state-independent costs fit: `address`'s code
+/// read and, for a delegation, the delegate warmed and its code read only when `gas` (what
+/// those costs leave) covers the delegate's access; short of it the call fails, as the spec's
+/// charge would. Returns the account whose code runs, that code's hash, whether it is a
+/// delegate, and the delegate's access cost.
 fn access_delegation<F: Fork, H: Host>(
     host: &mut H,
     address: &Address,
@@ -544,7 +557,10 @@ fn read_before_charge<F: Fork, H: Host>(
     read.map_err(Halt::Abort)
 }
 
-/// BPO2 CALL checks the gas costs known before reading the target.
+/// BPO2's `call`: the access, the transfer and the memory checked, then the target warmed and
+/// read and its delegate's access checked before the delegate is read, its creation priced
+/// when value would revive it, then one charge, then the static check for a call that moves
+/// value.
 pub(crate) fn call_bpo2<F: Fork, H: Host>(frame: &mut Frame<'_>, host: &mut H) -> Step {
     let gas = U256(frame.pop()?);
     let to = masked_address(&frame.pop()?);
@@ -605,8 +621,9 @@ pub(crate) fn call_bpo2<F: Fork, H: Host>(frame: &mut Frame<'_>, host: &mut H) -
 }
 
 /// BPO2's `callcode`, `delegatecall` and `staticcall`, which differ only in what they pop and
-/// the call they set up: `code_address` warmed and read (its delegate too), then one charge of
-/// the access, the transfer for a CALLCODE with value, the forwarded gas and the memory.
+/// the call they set up: the access, the transfer for a CALLCODE with value and the memory
+/// checked, then `code_address` warmed and read and its delegate's access checked before the
+/// delegate is read, then one charge of those and the forwarded gas.
 fn delegating_call_bpo2<F: Fork, H: Host>(
     frame: &mut Frame<'_>,
     host: &mut H,

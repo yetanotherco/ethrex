@@ -361,49 +361,62 @@ fn read_order_bpo2_call_family_checks_known_costs_before_reading() {
 }
 
 #[test]
-fn read_order_bpo2_call_on_a_partial_witness_requires_only_affordable_accounts() {
-    let mut world = world();
-    let code = call(0xf1, &DELEGATED, 1, 32);
-    let base = pushes(0xf1) + 2_600 + 9_000 + 3;
+fn read_order_bpo2_call_family_on_a_partial_witness_requires_only_affordable_accounts() {
+    // Each call opcode to a cold delegated account, with value where it takes one and one
+    // word of output memory (3 gas). The witness lacks the target, then the delegate: a frame
+    // one gas short of what precedes a read never makes it, one with that gas makes it and
+    // finds the witness short (the block is invalid), and with the account present the call
+    // goes on to its child.
     let missing = Halt::Abort(Fatal::State(StateError::Placeholder));
-    let target_reads = vec![
-        Read::Account(DELEGATED),
-        Read::Code(code_hash(&world, &DELEGATED)),
-    ];
+    for (op, value) in [(0xf1, 1), (0xf2, 1), (0xf4, 0), (0xfa, 0)] {
+        let mut world = world();
+        let code = call(op, &DELEGATED, value, 32);
+        let transfer = if value == 0 { 0 } else { 9_000 };
+        let base = pushes(op) + 2_600 + transfer + 3;
+        let target_reads = vec![
+            Read::Account(DELEGATED),
+            Read::Code(code_hash(&world, &DELEGATED)),
+        ];
 
-    world.unavailable_account = Some(DELEGATED);
-    assert_eq!(
-        run::<Bpo2>(&world, &code, base - 1, false),
-        (OUT_OF_GAS, vec![])
-    );
-    assert_eq!(
-        run::<Bpo2>(&world, &code, base, false),
-        (missing, vec![Read::Account(DELEGATED)])
-    );
-
-    world.unavailable_account = Some(DELEGATE);
-    for (warm, delegate_cost) in [(&[][..], 2_600), (&[DELEGATE][..], 100)] {
-        let cost = base + delegate_cost;
+        world.unavailable_account = Some(DELEGATED);
         assert_eq!(
-            run_with_warm_accounts::<Bpo2>(&world, &code, cost - 1, false, warm),
-            (OUT_OF_GAS, target_reads.clone())
+            run::<Bpo2>(&world, &code, base - 1, false),
+            (OUT_OF_GAS, vec![]),
+            "opcode {op:#04x}"
         );
-        let mut reads = target_reads.clone();
-        reads.push(Read::Account(DELEGATE));
         assert_eq!(
-            run_with_warm_accounts::<Bpo2>(&world, &code, cost, false, warm),
-            (missing, reads.clone())
+            run::<Bpo2>(&world, &code, base, false),
+            (missing, vec![Read::Account(DELEGATED)]),
+            "opcode {op:#04x}"
         );
 
-        world.unavailable_account = None;
-        reads.push(Read::Code(code_hash(&world, &DELEGATE)));
-        for gas in [cost, cost + 1] {
-            assert_eq!(
-                run_with_warm_accounts::<Bpo2>(&world, &code, gas, false, warm),
-                (Halt::Child, reads.clone())
-            );
-        }
         world.unavailable_account = Some(DELEGATE);
+        for (warm, delegate_cost) in [(&[][..], 2_600), (&[DELEGATE][..], 100)] {
+            let cost = base + delegate_cost;
+            assert_eq!(
+                run_with_warm_accounts::<Bpo2>(&world, &code, cost - 1, false, warm),
+                (OUT_OF_GAS, target_reads.clone()),
+                "opcode {op:#04x}, delegate access {delegate_cost}"
+            );
+            let mut reads = target_reads.clone();
+            reads.push(Read::Account(DELEGATE));
+            assert_eq!(
+                run_with_warm_accounts::<Bpo2>(&world, &code, cost, false, warm),
+                (missing, reads.clone()),
+                "opcode {op:#04x}, delegate access {delegate_cost}"
+            );
+
+            world.unavailable_account = None;
+            reads.push(Read::Code(code_hash(&world, &DELEGATE)));
+            for gas in [cost, cost + 1] {
+                assert_eq!(
+                    run_with_warm_accounts::<Bpo2>(&world, &code, gas, false, warm),
+                    (Halt::Child, reads.clone()),
+                    "opcode {op:#04x}, delegate access {delegate_cost}, {gas} gas"
+                );
+            }
+            world.unavailable_account = Some(DELEGATE);
+        }
     }
 }
 
